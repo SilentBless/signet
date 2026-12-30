@@ -7,7 +7,7 @@ Host driver for Signet's 4-gate machine-code constant-time audit:
   4. Valgrind 3.22 Memcheck (`ctgrind` dynamic secret-taint tracking)
 
 Environment overrides:
-  BLOOD             Blood 0.0.26 compiler binary (default: `blood` on PATH)
+  BLOOD             Blood 0.0.28 compiler binary (default: `blood` on PATH)
   DOCKER            Docker CLI binary (default: `docker` on PATH)
   CLANG             Clang compiler with x86-64 & AArch64 targets (default: `clang` on PATH)
   OBJDUMP           Disassembler supporting ELF x86-64 & AArch64 (default: `objdump` on PATH)
@@ -146,7 +146,7 @@ def main() -> None:
         shutil.copy2(AUDIT_DIR / "targets.json", ws / "targets.json")
         shutil.copy2(AUDIT_DIR / "container_driver.py", ws / "container_driver.py")
         (ws / "workspace.blood").write_text(
-            'Workspace {\n    members: ["pkg/signet", "binsec_harness", "ctgrind_harness"]\n    toolchain: "0.0.26"\n}\n'
+            'Workspace {\n    members: ["pkg/signet", "binsec_harness", "ctgrind_harness"]\n    toolchain: "0.0.28"\n}\n'
         )
 
         print("==> [1/4] Emitting & compiling AArch64 release IR for udiv/sdiv gate...")

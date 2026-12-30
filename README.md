@@ -22,7 +22,7 @@ Signet implements modern RFC and FIPS cryptographic primitives, strict ASN.1 DER
 
 ## Quick start
 
-Install [Blood 0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26), create a project, and add `signet`:
+Install [Blood 0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28), create a project, and add `signet`:
 
 ```sh
 blood new hello && cd hello
@@ -86,7 +86,7 @@ OpenSSL grew over decades as a C toolkit combining low-level primitives (`libcry
 
 ## Benchmarks on Apple M4 Max
 
-Measured on **Apple M4 Max** (macOS `arm64`), comparing `blood 0.0.26 --release` against **`OpenSSL 4.1.0`** (`clang -O3 -arch arm64`, native ARMv8 crypto assembly enabled). Every Signet row below was verified with `std.perf.heap_allocs() == 0`.
+Measured on **Apple M4 Max** (macOS `arm64`), comparing `blood 0.0.28 --release` against **`OpenSSL 4.1.0`** (`clang -O3 -arch arm64`, native ARMv8 crypto assembly enabled). Every Signet row below was verified with `std.perf.heap_allocs() == 0`.
 
 ### Public-key and post-quantum operations
 
@@ -126,7 +126,7 @@ The numbers split cleanly along one hardware line: **general-purpose CPU/SIMD in
 
 1. **Where Signet wins (ECC, Post-Quantum, BLAKE2b):** Elliptic curves (`X25519`, `Ed25519`, `P-256`, `secp256k1`), lattice schemes (`ML-KEM`, `ML-DSA`), and ARX hashes (`BLAKE2b`) run on standard 64-bit integer multipliers (`mul_wide`) and vector registers (`std.simd`). Because Signet compiles monomorphic pure Blood straight through LLVM `-O3` with zero `EVP` vtable dispatch, zero heap allocations, precomputed `32 × 8` even-odd basepoint tables, Montgomery simultaneous inversion, and lazy `u64` NTT accumulation, it matches or outperforms OpenSSL 4.1.0 directly.
 2. **Why Signet trails on SHA-256, SHA-512, and AES-GCM:** Modern ARM64 and x86-64 chips dedicate fixed transistors solely to AES rounds (`AESE`/`AESMC`, `AES-NI`) and SHA-2 rounds (`SHA256H`, `FEAT_SHA512`, `SHA-NI`), completing an entire round in 1–2 cycles. OpenSSL invokes those instructions in hand-written assembly (`3,276 MB/s` on SHA-256).
-   In Blood 0.0.26, compiler `@intrinsic` bindings for dedicated AES/SHA-2 silicon are restricted to the `std` compiler realm, and calling C or assembly from a package requires an `ffi:` manifest (`--allow-ffi`), which gives up pure-Blood portability, sandboxed `caps: []` builds, and WebAssembly support. Signet intentionally stays 100% pure Blood (`caps: []`): for AES-GCM, it runs 16 AES blocks in parallel through a constant-time `simd<u64, 4>` Boyar–Peralta logic circuit (~500 MB/s with zero lookup tables) paired with hardware `std.u64.clmul` GHASH. When bulk software speed is your top priority on pure Blood, prefer **`ChaCha20-Poly1305` / `XChaCha20-Poly1305` (~1.9 GB/s)** and **`BLAKE3` (2.6 GB/s)** or **`BLAKE2b` (1.54 GB/s)**.
+   In Blood 0.0.28, compiler `@intrinsic` bindings for dedicated AES/SHA-2 silicon are restricted to the `std` compiler realm, and calling C or assembly from a package requires an `ffi:` manifest (`--allow-ffi`), which gives up pure-Blood portability, sandboxed `caps: []` builds, and WebAssembly support. Signet intentionally stays 100% pure Blood (`caps: []`): for AES-GCM, it runs 16 AES blocks in parallel through a constant-time `simd<u64, 4>` Boyar–Peralta logic circuit (~500 MB/s with zero lookup tables) paired with hardware `std.u64.clmul` GHASH. When bulk software speed is your top priority on pure Blood, prefer **`ChaCha20-Poly1305` / `XChaCha20-Poly1305` (~1.9 GB/s)** and **`BLAKE3` (2.6 GB/s)** or **`BLAKE2b` (1.54 GB/s)**.
 
 ---
 
@@ -140,8 +140,8 @@ To catch compiler-introduced leaks, `make verify-ct` (`tools/ct_audit/run_audit.
 
 | Gate & verifier | Leak mechanism checked | Audited binaries & primitives | Verified result |
 |---|---|---|---|
-| **Gate 1 — AArch64 disassembly** (`objdump -d`) | Variable-latency ARM64 integer division (`udiv`, `sdiv`) | `aarch64` release objects: `332` secret-handling functions (`13,529` instructions) across all Signet shards | **`0` integer divisions** |
-| **Gate 2 — x86-64 disassembly** (`objdump -d`) | Variable-latency x86-64 integer division (`div`, `idiv`) | Linked `x86_64` SSE2 & AVX2 release ELFs: `801` functions (`98,299` instructions) | **`0` integer divisions** |
+| **Gate 1 — AArch64 disassembly** (`objdump -d`) | Variable-latency ARM64 integer division (`udiv`, `sdiv`) | `aarch64` release objects: `302` secret-handling functions (`12,198` instructions) across all Signet shards | **`0` integer divisions** |
+| **Gate 2 — x86-64 disassembly** (`objdump -d`) | Variable-latency x86-64 integer division (`div`, `idiv`) | Linked `x86_64` SSE2 & AVX2 release ELFs: `724` functions (`95,003` instructions) | **`0` integer divisions** |
 | **Gate 3 — Symbolic relational proof** (`BINSEC/Rel 0.11.2` + `Bitwuzla`) | Secret-dependent branches/jumps (`control-flow`), cache addresses (`memory-access`), `dividend`/`divisor`, and stack/memory residue (`check secret erasure`) over **all $2^N$ secret inputs** | `20` entry points: `ct.eq`, `select`/`cswap`, `lookup_bytes`, `hex`, `base64`, `Aes128`, `ChaCha20`, `Poly1305`, `HmacSha256`, `SipHash24`, `AES-128-GCM`, `ChaCha20-Poly1305`, `XChaCha20-Poly1305`, plus `.wipe()` erasure on `[u8; 32]`, `ChaCha20Drbg`, `Sha256`, `Sha3_256`, `Blake2b`, and `HmacSha256` | **`20 / 20 SECURE`** (`0` surviving secret bytes) |
 | **Gate 4 — Dynamic taint tracking** (`Valgrind 3.22` / `ctgrind`) | Secret-tainted branches, `cmov`/SIMD overflow guards, and table indices on full multi-kilobyte & asymmetric runs (`x86-64-v3` AVX2) | `6` full suites: `16,385`-byte 8-way `BLAKE3`, `600`-byte 16-block `AES-GCM` / `GCM-SIV` & 8-block `ChaCha20-Poly1305`, `HKDF` / `PBKDF2` / `Argon2i` / `DRBG`, `X25519` / `Ed25519` / `Ristretto255` / `P-256` / `P-384` / `secp256k1` / `2048-bit RSA-OAEP`, `ML-KEM-768` (valid + tampered implicit rejection) / `X-Wing` / `ML-DSA-44` / `HPKE` | **`0` taint errors** (`0` contexts) |
 | **Negative controls** (fail-closed self-test) | Silent verifier blindness, stripped symbols, broken taint hooks, or misconfigured SMT scripts | `4` BINSEC intentional-leak targets (`branch`, `mem`, `bit`, `erasure`) + `2` Valgrind leak modes (`--selftest-branch`, `--selftest-mem`) | **`6 / 6 leaks caught`** (required to fail) |
@@ -159,7 +159,7 @@ No single verification tool covers all four without blind spots. Combining the f
 
 - **Why `ctgrind` alone is not enough → closed by `BINSEC/Rel` (Gate 3):** Valgrind tracks secret taint along one concrete execution path per test run. It cannot prove what happens on a rare $1\text{-in-}2^{64}$ carry condition that random inputs never hit, and it cannot check whether `.wipe()` erased secret copies on popped stack frames. `BINSEC/Rel` replaces secret bytes with mathematical variables and uses the `Bitwuzla` SMT solver to prove constant-time behavior across **every possible secret bit pattern**, plus full post-return stack and memory erasure (`check secret erasure`).
 - **Why `BINSEC/Rel` alone is not enough → closed by `Valgrind ctgrind` (Gate 4):** Exact SMT solving grows exponentially with loop length, so symbolic execution must bound message sizes and cannot tractably solve a `16 KiB` 8-way AVX2 hash tree, a `2048-bit` Montgomery RSA CRT decryption, or an end-to-end `ML-KEM-768` / `HPKE` session in one formula. `Valgrind ctgrind` marks keys, nonces, scalars, and plaintexts as undefined memory (`VALGRIND_MAKE_MEM_UNDEFINED`) and tracks bit-level taint through those full-size AVX2 and public-key workloads at native binary scale.
-- **Why x86-64 binary tools alone are not enough → closed by dual-ISA disassembly (Gates 1 & 2):** Both `BINSEC` and Valgrind analyze `x86-64` Linux binaries, while LLVM uses a separate instruction selector when compiling for Apple Silicon and ARM64 servers. Scanning the disassembled release objects for both `aarch64` (`13,529` instructions) and `x86_64` (`98,299` instructions) guarantees neither backend emitted variable-time integer division.
+- **Why x86-64 binary tools alone are not enough → closed by dual-ISA disassembly (Gates 1 & 2):** Both `BINSEC` and Valgrind analyze `x86-64` Linux binaries, while LLVM uses a separate instruction selector when compiling for Apple Silicon and ARM64 servers. Scanning the disassembled release objects for both `aarch64` (`12,198` instructions) and `x86_64` (`95,003` instructions) guarantees neither backend emitted variable-time integer division.
 - **Why green passes alone are not enough → closed by negative controls:** A verifier with a broken symbol hook or wrong flag exits cleanly for the wrong reason. Running `6` intentional single-bit, branch, cache-index, and stack-erasure leaks first—and aborting unless all `6` fail—proves the alarm is live on every run.
 
 > **Real compiler bugs caught by this pipeline during Signet's build:**

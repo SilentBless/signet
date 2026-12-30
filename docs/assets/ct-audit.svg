@@ -30,7 +30,7 @@
       <text x="18" y="78" fill="#b8b5ad" font-size="12">Disassembles ARMv8.2-A</text>
       <text x="18" y="96" fill="#b8b5ad" font-size="12">release objects via objdump.</text>
       <line x1="18" y1="114" x2="244" y2="114" stroke="#24221f" stroke-width="1"/>
-      <text x="18" y="134" fill="#e6e4de" font-size="11.5">332 fns · 13.5K insns · <tspan fill="#ff4057" font-weight="700">0 divs</tspan></text>
+      <text x="18" y="134" fill="#e6e4de" font-size="11.5">302 fns · 12.2K insns · <tspan fill="#ff4057" font-weight="700">0 divs</tspan></text>
     </g>
 
     <!-- Connector 1->2 -->
@@ -46,7 +46,7 @@
       <text x="18" y="78" fill="#b8b5ad" font-size="12">Scans linked Linux x86-64</text>
       <text x="18" y="96" fill="#b8b5ad" font-size="12">AVX2 &amp; SSE2 release ELFs.</text>
       <line x1="18" y1="114" x2="244" y2="114" stroke="#24221f" stroke-width="1"/>
-      <text x="18" y="134" fill="#e6e4de" font-size="11.5">801 fns · 98.3K insns · <tspan fill="#ff4057" font-weight="700">0 divs</tspan></text>
+      <text x="18" y="134" fill="#e6e4de" font-size="11.5">724 fns · 95.0K insns · <tspan fill="#ff4057" font-weight="700">0 divs</tspan></text>
     </g>
 
     <!-- Connector 2->3 -->
