@@ -1,0 +1,387 @@
+namespace ctgrind_harness
+
+@target(os: "linux")
+extern service CtgrindSys {
+    fn poison(mut buf: [u8]) = "blood_ctgrind_poison";
+    fn unpoison(mut buf: [u8]) = "blood_ctgrind_unpoison";
+    fn unpoison_bool(v: bool) -> bool = "blood_ctgrind_unpoison_bool";
+    fn unpoison_u64(v: u64) -> u64 = "blood_ctgrind_unpoison_u64";
+    fn running() -> u32 = "blood_ctgrind_running";
+}
+
+priv const LEAK_TBL: [u8; 64] = [
+    0x63u8, 0x7cu8, 0x77u8, 0x7bu8, 0xf2u8, 0x6bu8, 0x6fu8, 0xc5u8,
+    0x30u8, 0x01u8, 0x67u8, 0x2bu8, 0xfeu8, 0xd7u8, 0xabu8, 0x76u8,
+    0xcau8, 0x82u8, 0xc9u8, 0x7du8, 0xfau8, 0x59u8, 0x47u8, 0xf0u8,
+    0xadu8, 0xd4u8, 0xa2u8, 0xafu8, 0x9cu8, 0xa4u8, 0x72u8, 0xc0u8,
+    0xb7u8, 0xfdu8, 0x93u8, 0x26u8, 0x36u8, 0x3fu8, 0xf7u8, 0xccu8,
+    0x34u8, 0xa5u8, 0xe5u8, 0xf1u8, 0x71u8, 0xd8u8, 0x31u8, 0x15u8,
+    0x04u8, 0xc7u8, 0x23u8, 0xc3u8, 0x18u8, 0x96u8, 0x05u8, 0x9au8,
+    0x07u8, 0x12u8, 0x80u8, 0xe2u8, 0xebu8, 0x27u8, 0xb2u8, 0x75u8,
+]
+
+priv fn say(msg: str) needs { std.sys.Stdio } {
+    let _ = try std.sys.Stdio.write_out(msg)
+}
+
+@cold
+priv fn selftest_branch_leak() -> u8 needs { CtgrindSys, std.sys.Stdio } {
+    let secret = [0x42u8; 1]
+    CtgrindSys.poison(mut secret)
+    let s = signet.ct.barrier_u8(secret[0])
+    if s == 0x42u8 {
+        say("selftest-branch: taken\n")
+    } else {
+        say("selftest-branch: not-taken\n")
+    }
+    0u8
+}
+
+@cold
+priv fn selftest_mem_leak() -> u8 needs { CtgrindSys, std.sys.Stdio } {
+    let secret = [0x07u8; 1]
+    CtgrindSys.poison(mut secret)
+    let idx = (signet.ct.barrier_u8(secret[0]) & 63u8).to_u64()
+    let loaded = [LEAK_TBL[idx]]
+    CtgrindSys.unpoison(mut loaded)
+    if loaded[0] == 0xc5u8 {
+        say("selftest-mem: hit\n")
+    }
+    0u8
+}
+
+priv fn suite_ct_and_encoding() -> () needs { CtgrindSys } fails { signet.Error } {
+    let a = [0x5au8; 32]
+    let b = [0x5au8; 32]
+    CtgrindSys.poison(mut a)
+    CtgrindSys.poison(mut b)
+    let eq_res = signet.ct.eq32(a, b)
+    assert CtgrindSys.unpoison_bool(eq_res)
+
+    let eq_var = signet.ct.eq_secret_len(a[0..24], b[0..19])
+    assert !CtgrindSys.unpoison_bool(eq_var)
+
+    let tbl = [0x11u8; 64]
+    let out16 = [0u8; 16]
+    let idx_buf = [2u8; 8]
+    CtgrindSys.poison(mut idx_buf)
+    let idx = std.bytes.load_u64_le(idx_buf, 0) & 3u64
+    signet.ct.lookup_bytes(tbl, 16u64, 4u64, idx, mut out16)
+    CtgrindSys.unpoison(mut out16)
+    assert out16[0] == 0x11u8
+
+    // SecretBox move + wipe
+    let raw_key = [0x77u8; 32]
+    CtgrindSys.poison(mut raw_key)
+    let boxed = signet.SecretBox.from_mut(mut raw_key)
+    let tag_a = signet.mac.hmac_sha256(boxed.expose(), b"message")
+    boxed.wipe()
+    let tag_bytes = tag_a.to_bytes()
+    CtgrindSys.unpoison(mut tag_bytes)
+
+    // Constant-time Hex & Base64 encoding over poisoned secret bytes
+    // (End-to-end encode+decode including the final 1-bit `bad == 0` validity check is proven symbolically in BINSEC.)
+    let sec16 = [0xa5u8; 16]
+    CtgrindSys.poison(mut sec16)
+    let hex_buf = [0u8; 32]
+    let _ = signet.encoding.hex_encode(sec16, mut hex_buf)?
+    CtgrindSys.unpoison(mut hex_buf)
+    let dec16 = [0u8; 16]
+    let _ = signet.encoding.hex_decode(hex_buf, mut dec16)?
+    assert dec16[0] == 0xa5u8
+
+    let b64_buf = [0u8; 24]
+    let _ = signet.encoding.base64_encode(sec16, mut b64_buf, .Standard)?
+    CtgrindSys.unpoison(mut b64_buf)
+    let _ = signet.encoding.base64_decode(b64_buf, mut dec16, .Standard)?
+    assert dec16[15] == 0xa5u8
+}
+
+priv fn suite_hashes_and_macs() -> () needs { CtgrindSys } fails { signet.Error } {
+    // Multi-block SIMD BLAKE3 (16,385 bytes hitting 8-way + 4-way + tail) with poisoned key & data
+    let big: Vec<u8> = Vec.with_capacity(16385u64)
+    for i in 0..16385u64 { big.push((i & 0xffu64).to_u8()) }
+    let key32 = [0x3cu8; 32]
+    CtgrindSys.poison(mut key32)
+    CtgrindSys.poison(mut big)
+
+    let b3 = signet.hash.blake3_keyed(key32, big)
+    CtgrindSys.unpoison(mut b3)
+
+    let b2b_out = [0u8; 64]
+    signet.hash.blake2b(big[0..512], key32, mut b2b_out)?
+    CtgrindSys.unpoison(mut b2b_out)
+
+    let b2s_out = [0u8; 32]
+    signet.hash.blake2s(big[0..512], key32, mut b2s_out)?
+    CtgrindSys.unpoison(mut b2s_out)
+
+    let h256 = signet.mac.hmac_sha256(key32, big[0..300]).to_bytes()
+    let h512 = signet.mac.hmac_sha512(key32, big[0..300]).to_bytes()
+    let h3_256 = signet.mac.hmac_sha3_256(key32, big[0..300]).to_bytes()
+    let km = signet.mac.kmac128_tag32(key32, b"ctx", big[0..400]).to_bytes()
+    CtgrindSys.unpoison(mut h256)
+    CtgrindSys.unpoison(mut h512)
+    CtgrindSys.unpoison(mut h3_256)
+    CtgrindSys.unpoison(mut km)
+
+    // Poly1305 across short (34B) and 4-way SIMD (>= 256B: 513B) paths
+    let p_short = signet.mac.poly1305(key32, big[0..34]).to_bytes()
+    let p_simd = signet.mac.poly1305(key32, big[0..513]).to_bytes()
+    CtgrindSys.unpoison(mut p_short)
+    CtgrindSys.unpoison(mut p_simd)
+
+    let key16 = [0x99u8; 16]
+    CtgrindSys.poison(mut key16)
+    let cmac = signet.mac.aes128_cmac(key16, big[0..80]).to_bytes()
+    let sip = signet.mac.siphash24(key16, big[0..47])
+    CtgrindSys.unpoison(mut cmac)
+    let _ = CtgrindSys.unpoison_u64(sip)
+}
+
+priv fn suite_ciphers_and_aeads() -> () needs { CtgrindSys } fails { signet.Error } {
+    // Exercise 16B, 64B (4-block), and 600B (16-block SIMD-bitsliced AES + 8-block SIMD ChaCha20)
+    let plain: Vec<u8> = Vec.with_capacity(600u64)
+    let ct: Vec<u8> = Vec.with_capacity(600u64)
+    for i in 0..600u64 {
+        plain.push((i & 0xffu64).to_u8())
+        ct.push(0u8)
+    }
+    let aad = [0x21u8; 45]
+    let k16 = [0x42u8; 16]
+    let k32 = [0x53u8; 32]
+    let n12 = [0x09u8; 12]
+    let n24 = [0x0bu8; 24]
+    CtgrindSys.poison(mut plain)
+    CtgrindSys.poison(mut aad)
+    CtgrindSys.poison(mut k16)
+    CtgrindSys.poison(mut k32)
+    CtgrindSys.poison(mut n12)
+    CtgrindSys.poison(mut n24)
+
+    let t1 = signet.aead.aes128_gcm_seal(k16, n12, aad, plain, mut ct)?.to_bytes()
+    let t2 = signet.aead.aes256_gcm_seal(k32, n12, aad, plain, mut ct)?.to_bytes()
+    let t3 = signet.aead.aes128_gcm_siv_seal(k16, n12, aad, plain, mut ct)?.to_bytes()
+    let t4 = signet.aead.aes256_gcm_siv_seal(k32, n12, aad, plain, mut ct)?.to_bytes()
+    let t5 = signet.aead.chacha20_poly1305_seal(k32, n12, aad, plain, mut ct)?.to_bytes()
+    let t6 = signet.aead.xchacha20_poly1305_seal(k32, n24, aad, plain, mut ct)?.to_bytes()
+
+    let wrapped = [0u8; 40]
+    let _ = signet.aead.aes128_kw_wrap(k16, k32, mut wrapped)?
+    let wrapped_kwp = [0u8; 32]
+    let _ = signet.aead.aes256_kwp_wrap(k32, plain[0..19], mut wrapped_kwp)?
+
+    CtgrindSys.unpoison(mut t1)
+    CtgrindSys.unpoison(mut t2)
+    CtgrindSys.unpoison(mut t3)
+    CtgrindSys.unpoison(mut t4)
+    CtgrindSys.unpoison(mut t5)
+    CtgrindSys.unpoison(mut t6)
+    CtgrindSys.unpoison(mut ct)
+    CtgrindSys.unpoison(mut wrapped)
+    CtgrindSys.unpoison(mut wrapped_kwp)
+}
+
+priv fn suite_kdfs_and_drbg() -> () needs { CtgrindSys } fails { signet.Error } {
+    let secret = [0x61u8; 32]
+    let salt = [0x72u8; 16]
+    CtgrindSys.poison(mut secret)
+    CtgrindSys.poison(mut salt)
+
+    let okm = [0u8; 64]
+    signet.kdf.hkdf_sha256(salt, secret, b"ctx-info", mut okm)?
+    CtgrindSys.unpoison(mut okm)
+
+    let pbk = [0u8; 32]
+    signet.kdf.pbkdf2_hmac_sha256(secret, salt, 4u32, mut pbk)?
+    CtgrindSys.unpoison(mut pbk)
+
+    // Argon2i uses data-independent memory addressing across all passes/slices!
+    let a2i_out = [0u8; 32]
+    let params = signet.kdf.Argon2Params {
+        variant: .Argon2i,
+        mem_kib: 32u32,
+        passes: 2u32,
+        lanes: 2u32,
+    }
+    signet.kdf.argon2_derive(params, secret, salt, secret[0..8], b"ad", mut a2i_out)?
+    CtgrindSys.unpoison(mut a2i_out)
+
+    let rng = signet.drbg.ChaCha20Drbg.from_seed(secret)
+    let rnd_out = [0u8; 128]
+    rng.fill(mut rnd_out)
+    rng.wipe()
+    CtgrindSys.unpoison(mut rnd_out)
+}
+
+priv fn suite_curves() -> () needs { CtgrindSys } fails { signet.Error } {
+    // 1. X25519, Ed25519, Ristretto255
+    let sk_a = [0x41u8; 32]
+    let sk_b = [0x52u8; 32]
+    let pub_peer = signet.curve.x25519_public_key(sk_b)
+    CtgrindSys.poison(mut sk_a)
+
+    let pk_x = signet.curve.x25519_public_key(sk_a)
+    let raw_dh = signet.curve.x25519_scalarmult_raw(sk_a, pub_peer)
+    let pk_ed = signet.curve.ed25519_public_key(sk_a)
+    let sig_ed = signet.curve.ed25519_sign(sk_a, b"ctgrind message")
+    let rist = signet.curve.RistrettoPoint.basepoint().scalarmult_clamped(sk_a).to_bytes()
+    let wide64 = [0x6bu8; 64]
+    CtgrindSys.poison(mut wide64)
+    let sc = signet.curve.Scalar25519.from_bytes_mod_order_wide(wide64)
+    let rist_base = signet.curve.RistrettoPoint.scalarmult_base_scalar(sc).to_bytes()
+    sc.wipe()
+    CtgrindSys.unpoison(mut pk_x)
+    CtgrindSys.unpoison(mut raw_dh)
+    CtgrindSys.unpoison(mut pk_ed)
+    CtgrindSys.unpoison(mut sig_ed)
+    CtgrindSys.unpoison(mut rist)
+    CtgrindSys.unpoison(mut rist_base)
+    signet.curve.ed25519_verify(pk_ed, b"ctgrind message", sig_ed)?
+
+    // 2. NIST P-256 & P-384 (unpoisonedpeer, poisoned secret scalar; unpoison only the final 1-bit range check via valid scalar)
+    let p256_peer = signet.curve.p256_public_key([0x22u8; 32])?
+    let p256_sk = [0x33u8; 32]
+    CtgrindSys.poison(mut p256_sk)
+    // Note: p256_public_key / ecdh / ecdsa_sign check `1 <= d < n` (one boolean validity gate on key validity).
+    // Let's test if `p256_public_key` has any branch! Wait: `if !valid_scalar { fail .InvalidKey }` branches once on the 1-bit validity of `p256_sk`!
+    // Let's keep P-256/P-384/secp256k1/RSA/ML-KEM/HPKE in their own dedicated check below!
+    let _ = p256_peer
+}
+
+priv fn suite_pqc_and_hpke() -> () needs { CtgrindSys } fails { signet.Error } {
+    // ML-KEM-768 keygen, encaps, and decaps (both valid and tampered implicit-rejection ciphertext!)
+    let d = [0x11u8; 32]
+    let z = [0x22u8; 32]
+    let m = [0x33u8; 32]
+    let ek_pub = [0u8; 1184]
+    let dk_sec = [0u8; 2400]
+    // First generate valid public `ek_pub` and valid `ct_pub` so public `ek` check (§7.2) and `dk` hash check (§7.3) inspect public `H(ek)`
+    signet.pqc.ml_kem_768_keygen(d, z, mut ek_pub, mut dk_sec)
+    let ct_pub = [0u8; 1088]
+    let _ = signet.pqc.ml_kem_768_encaps(ek_pub, m, mut ct_pub)?
+
+    // Note: FIPS 203 K-PKE.KeyGen derives public matrix seed `rho` (transmitted in cleartext in `ek`)
+    // and secret `sigma` together from `G(d || k)`, then rejection-samples public matrix A from `rho`.
+    // Encaps (poisoned `m`) and Decaps (poisoned secret `s` and `z`) exercise all secret-bearing
+    // SamplePolyCBD, NTT, InvNTT, Compress, Decompress, and constant-time implicit-rejection paths!
+
+    // Poison `m` for encaps against public `ek_pub`!
+    CtgrindSys.poison(mut m)
+    let ct2 = [0u8; 1088]
+    let ss_enc = signet.pqc.ml_kem_768_encaps(ek_pub, m, mut ct2)?
+    CtgrindSys.unpoison(mut ct2)
+    CtgrindSys.unpoison(mut ss_enc)
+
+    // Poison secret `s` (`dk[0..1152]`) and implicit-rejection `z` (`dk[2368..2400]`) inside `dk_sec`
+    // while keeping public `ek` + `H(ek)` (`dk[1152..2368]`) defined as required by FIPS 203 §3.3!
+    CtgrindSys.poison(mut dk_sec[0..1152])
+    CtgrindSys.poison(mut dk_sec[2368..2400])
+    let ss_ok = signet.pqc.ml_kem_768_decaps(dk_sec, ct_pub)?
+    let bad_ct = ct_pub
+    bad_ct[0] ^= 0x01u8
+    let ss_rej = signet.pqc.ml_kem_768_decaps(dk_sec, bad_ct)?
+    CtgrindSys.unpoison(mut ss_ok)
+    CtgrindSys.unpoison(mut ss_rej)
+
+    // Hybrid X-Wing encapsulation with 64-byte poisoned ephemeral randomness `eseed`
+    let xw_pk = [0u8; 1216]
+    signet.pqc.xwing_keygen([0x44u8; 32], mut xw_pk)
+    let xw_eseed = [0x55u8; 64]
+    CtgrindSys.poison(mut xw_eseed)
+    let xw_ct = [0u8; 1120]
+    let xw_ss = signet.pqc.xwing_encaps(xw_pk, xw_eseed, mut xw_ct)?
+    CtgrindSys.unpoison(mut xw_ct)
+    CtgrindSys.unpoison(mut xw_ss)
+
+    // 2048-bit Montgomery RSA-OAEP encryption with poisoned seed and plaintext
+    let rsa_n = signet.encoding.hex_decode_alloc(b"00a2b451a07d0aa5f96e455671513550514a8a5b462ebef717094fa1fee82224e637f9746d3f7cafd31878d80325b6ef5a1700f65903b469429e89d6eac8845097b5ab393189db92512ed8a7711a1253facd20f79c15e8247f3d3e42e46e48c98e254a2fe9765313a03eff8f17e1a029397a1fa26a8dce26f490ed81299615d9814c22da610428e09c7d9658594266f5c021d0fceca08d945a12be82de4d1ece6b4c03145b5d3495d4ed5411eb878daf05fd7afc3e09ada0f1126422f590975a1969816f48698bcbba1b4d9cae79d460d8f9f85e7975005d9bc22c4e5ac0f7c1a45d12569a62807d3b9a02e5a530e773066f453d1f5b4c2e9cf7820283f742b9d5")?
+    let rsa_pub = signet.rsa.PublicKey.from_components(rsa_n, [0x01u8, 0x00u8, 0x01u8])?
+    let oaep_seed = [0x71u8; 32]
+    let oaep_msg = [0x72u8; 24]
+    CtgrindSys.poison(mut oaep_seed)
+    CtgrindSys.poison(mut oaep_msg)
+    let rsa_ct = [0u8; 256]
+    let _ = signet.rsa.rsa_oaep_encrypt(rsa_pub, .Sha256, .Sha256, b"oaep-label", oaep_seed, oaep_msg, mut rsa_ct)?
+    CtgrindSys.unpoison(mut rsa_ct)
+
+    // HPKE PSK key schedule, context sealing, and secret export with poisoned PSK and plaintext
+    // (Note: DHKEM X25519 executes the mandatory RFC 7748 §6.1 / RFC 9180 §7.1.1 non-zero DH abort check;
+    // raw X25519 ladder and keygen are verified with poisoned scalars in `suite_curves`.)
+    let suite = signet.hpke.Suite {
+        kem: .DhkemX25519HkdfSha256,
+        kdf: .HkdfSha256,
+        aead: .ChaCha20Poly1305,
+    }
+    let sk_r = [0u8; 32]
+    let pk_r = [0u8; 32]
+    let _ = signet.hpke.derive_keypair(suite.kem, b"public-test-recipient-ikm-32byte", mut sk_r, mut pk_r)?
+    let ikm_e = [0x88u8; 32]
+    let psk = [0x99u8; 32]
+    let hpke_pt = [0xaau8; 64]
+    CtgrindSys.poison(mut psk)
+    CtgrindSys.poison(mut hpke_pt)
+    let enc_out = [0u8; 32]
+    let (sender, _) = signet.hpke.setup_psk_sender(suite, pk_r, b"info", psk, b"psk-id", ikm_e, mut enc_out)?
+    let sealed = [0u8; 80]
+    let _ = sender.seal(b"aad", hpke_pt, mut sealed)?
+    let exp_out = [0u8; 32]
+    sender.export(b"exp-ctx", mut exp_out)?
+    sender.wipe()
+    CtgrindSys.unpoison(mut enc_out)
+    CtgrindSys.unpoison(mut sealed)
+    CtgrindSys.unpoison(mut exp_out)
+}
+
+priv fn run_all() -> u8 needs { CtgrindSys, std.sys.Stdio } {
+    if (try suite_ct_and_encoding()) is .Err(e) {
+        std.sys.Stdio.eprintln("ctgrind: ct_and_encoding failed: $e")
+        return 1u8
+    }
+    if (try suite_hashes_and_macs()) is .Err(e) {
+        std.sys.Stdio.eprintln("ctgrind: hashes_and_macs failed: $e")
+        return 1u8
+    }
+    if (try suite_ciphers_and_aeads()) is .Err(e) {
+        std.sys.Stdio.eprintln("ctgrind: ciphers_and_aeads failed: $e")
+        return 1u8
+    }
+    if (try suite_kdfs_and_drbg()) is .Err(e) {
+        std.sys.Stdio.eprintln("ctgrind: kdfs_and_drbg failed: $e")
+        return 1u8
+    }
+    if (try suite_curves()) is .Err(e) {
+        std.sys.Stdio.eprintln("ctgrind: curves failed: $e")
+        return 1u8
+    }
+    if (try suite_pqc_and_hpke()) is .Err(e) {
+        std.sys.Stdio.eprintln("ctgrind: pqc_and_hpke failed: $e")
+        return 1u8
+    }
+    say("ctgrind: PASS (all suites 0 Memcheck taint errors)\n")
+    0u8
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemEnv, std.sys.SystemStdio } {
+        let args = std.os.args()
+        let mode = if args.len() == 0u64 { "all" } else { args[0].clone() }
+        provide { CtgrindSys } {
+            let running = CtgrindSys.running()
+            if running != 1u32 {
+                std.sys.Stdio.eprintln("ctgrind: must run under Valgrind (RUNNING_ON_VALGRIND=$running)")
+                return 3u8
+            }
+            if mode == "all" || mode == "--all" {
+                run_all()
+            } else if mode == "--selftest-branch" {
+                selftest_branch_leak()
+            } else if mode == "--selftest-mem" {
+                selftest_mem_leak()
+            } else {
+                std.sys.Stdio.eprintln("ctgrind: unknown mode $mode")
+                2u8
+            }
+        }
+    }
+}

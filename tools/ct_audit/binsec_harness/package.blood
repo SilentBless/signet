@@ -1,0 +1,10 @@
+Package {
+    name: "binsec_harness"
+    version: "0.1.0"
+    caps: []
+    deps: [Dep { name: "signet" }]
+    entry: "binsec_harness.main"
+    ffi: Ffi {
+        symbols: ["ct_*"]
+    }
+}

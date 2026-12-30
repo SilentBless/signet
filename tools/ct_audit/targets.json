@@ -1,0 +1,195 @@
+[
+  {
+    "name": "selftest_branch_leak",
+    "symbol": "ct_selftest_branch_leak",
+    "expected": "insecure",
+    "regs": {"rdi": "0x10000000", "rsi": "1", "rdx": "0x10010000", "rcx": "2"},
+    "mem": [["0x10000000", 1, "secret as sec_byte"], ["0x10010000", 2, "0"]]
+  },
+  {
+    "name": "selftest_mem_leak",
+    "symbol": "ct_selftest_mem_leak",
+    "expected": "insecure",
+    "regs": {"rdi": "0x10000000", "rsi": "1"},
+    "mem": [["0x10000000", 1, "secret as sec_idx"]]
+  },
+  {
+    "name": "selftest_bit_leak",
+    "symbol": "ct_selftest_bit_leak",
+    "expected": "insecure",
+    "regs": {"rdi<64>": "secret as sec_bit", "rsi": "0x10010000", "rdx": "2"},
+    "mem": [["0x10010000", 2, "0"]]
+  },
+  {
+    "name": "selftest_erasure_leak",
+    "symbol": "ct_selftest_erasure_leak",
+    "expected": "insecure",
+    "check_erasure": true,
+    "regs": {"rdi": "0x10000000", "rsi": "32"},
+    "mem": [["0x10000000", 32, "secret as sec_buf"]]
+  },
+  {
+    "name": "signet_eq32",
+    "symbol": "ct_signet_eq32",
+    "expected": "secure",
+    "regs": {"rdi": "0x10000000", "rsi": "32", "rdx": "0x10010000", "rcx": "32"},
+    "mem": [["0x10000000", 32, "secret as sec_a"], ["0x10010000", 32, "secret as sec_b"]]
+  },
+  {
+    "name": "signet_eq_secret_len",
+    "symbol": "ct_signet_eq_secret_len",
+    "expected": "secure",
+    "regs": {"rdi": "0x10000000", "rsi": "16", "rdx": "0x10010000", "rcx": "12"},
+    "mem": [["0x10000000", 16, "nondet as pub_in"], ["0x10010000", 12, "secret as sec_ref"]]
+  },
+  {
+    "name": "signet_select_cswap",
+    "symbol": "ct_signet_select_cswap",
+    "expected": "secure",
+    "assert_rax_one": true,
+    "regs": {"rdi<64>": "secret as sec_bit", "rsi": "0x10000000", "rdx": "16", "rcx": "0x10010000", "r8": "16"},
+    "mem": [["0x10000000", 16, "secret as sec_a"], ["0x10010000", 16, "secret as sec_b"]]
+  },
+  {
+    "name": "signet_lookup_bytes",
+    "symbol": "ct_signet_lookup_bytes",
+    "expected": "secure",
+    "assert_rax_one": true,
+    "regs": {"rdi": "0x10000000", "rsi": "64", "rdx<64>": "secret as sec_index", "rcx": "0x10010000", "r8": "16"},
+    "mem": [["0x10000000", 64, "secret as sec_table"], ["0x10010000", 16, "0"]]
+  },
+  {
+    "name": "signet_wipe32",
+    "symbol": "ct_signet_wipe32",
+    "expected": "secure",
+    "assert_rax_one": true,
+    "check_erasure": true,
+    "regs": {"rdi": "0x10000000", "rsi": "32"},
+    "mem": [["0x10000000", 32, "secret as sec_buf"]]
+  },
+  {
+    "name": "signet_hex_codec",
+    "symbol": "ct_signet_hex_codec",
+    "expected": "secure",
+    "assert_rax_one": true,
+    "regs": {"rdi": "0x10000000", "rsi": "16", "rdx": "0x10010000", "rcx": "32", "r8": "0x10020000", "r9": "16"},
+    "mem": [["0x10000000", 16, "secret as sec_raw"], ["0x10010000", 32, "0"], ["0x10020000", 16, "0"]]
+  },
+  {
+    "name": "signet_base64_codec",
+    "symbol": "ct_signet_base64_codec",
+    "expected": "secure",
+    "assert_rax_one": true,
+    "regs": {"rdi": "0x10000000", "rsi": "16", "rdx": "0x10010000", "rcx": "24", "r8": "0x10020000", "r9": "16"},
+    "mem": [["0x10000000", 16, "secret as sec_raw"], ["0x10010000", 24, "0"], ["0x10020000", 16, "0"]]
+  },
+  {
+    "name": "signet_aes128_block",
+    "symbol": "ct_signet_aes128_block",
+    "expected": "secure",
+    "assert_rax_one": true,
+    "regs": {"rdi": "0x10000000", "rsi": "32", "rdx": "0x10010000", "rcx": "16"},
+    "mem": [["0x10000000", 32, "secret as sec_key_plain"], ["0x10010000", 16, "0"]]
+  },
+  {
+    "name": "signet_chacha20_block",
+    "symbol": "ct_signet_chacha20_block",
+    "expected": "secure",
+    "assert_rax_one": true,
+    "regs": {"rdi": "0x10000000", "rsi": "32", "rdx": "0x10010000", "rcx": "12", "r8": "0x10020000", "r9": "64"},
+    "mem": [["0x10000000", 32, "secret as sec_key"], ["0x10010000", 12, "nondet as pub_nonce"], ["0x10020000", 64, "0"]]
+  },
+  {
+    "name": "signet_poly1305",
+    "symbol": "ct_signet_poly1305",
+    "expected": "secure",
+    "assert_rax_one": true,
+    "regs": {"rdi": "0x10000000", "rsi": "64", "rdx": "0x10010000", "rcx": "16"},
+    "mem": [["0x10000000", 64, "secret as sec_key_msg"], ["0x10010000", 16, "0"]]
+  },
+  {
+    "name": "signet_hmac_sha256",
+    "symbol": "ct_signet_hmac_sha256",
+    "expected": "secure",
+    "assert_rax_one": true,
+    "regs": {"rdi": "0x10000000", "rsi": "64", "rdx": "0x10010000", "rcx": "32"},
+    "mem": [["0x10000000", 64, "secret as sec_key_msg"], ["0x10010000", 32, "0"]]
+  },
+  {
+    "name": "signet_siphash24",
+    "symbol": "ct_signet_siphash24",
+    "expected": "secure",
+    "assert_rax_one": true,
+    "regs": {"rdi": "0x10000000", "rsi": "39", "rdx": "0x10010000", "rcx": "8"},
+    "mem": [["0x10000000", 39, "secret as sec_key_msg"], ["0x10010000", 8, "0"]]
+  },
+  {
+    "name": "signet_aes128_gcm_seal",
+    "symbol": "ct_signet_aes128_gcm_seal",
+    "expected": "secure",
+    "assert_rax_one": true,
+    "regs": {"rdi": "0x10000000", "rsi": "48", "rdx": "0x10010000", "rcx": "24", "r8": "0x10020000", "r9": "48"},
+    "mem": [["0x10000000", 48, "secret as sec_key_plain"], ["0x10010000", 24, "nondet as pub_nonce_aad"], ["0x10020000", 48, "0"]]
+  },
+  {
+    "name": "signet_chacha20_poly1305_seal",
+    "symbol": "ct_signet_chacha20_poly1305_seal",
+    "expected": "secure",
+    "assert_rax_one": true,
+    "regs": {"rdi": "0x10000000", "rsi": "64", "rdx": "0x10010000", "rcx": "24", "r8": "0x10020000", "r9": "48"},
+    "mem": [["0x10000000", 64, "secret as sec_key_plain"], ["0x10010000", 24, "nondet as pub_nonce_aad"], ["0x10020000", 48, "0"]]
+  },
+  {
+    "name": "signet_xchacha20_poly1305_seal",
+    "symbol": "ct_signet_xchacha20_poly1305_seal",
+    "expected": "secure",
+    "assert_rax_one": true,
+    "regs": {"rdi": "0x10000000", "rsi": "64", "rdx": "0x10010000", "rcx": "36", "r8": "0x10020000", "r9": "48"},
+    "mem": [["0x10000000", 64, "secret as sec_key_plain"], ["0x10010000", 36, "nondet as pub_nonce_aad"], ["0x10020000", 48, "0"]]
+  },
+  {
+    "name": "signet_drbg_wipe",
+    "symbol": "ct_signet_drbg_wipe",
+    "expected": "secure",
+    "assert_rax_one": true,
+    "check_erasure": true,
+    "regs": {"rdi": "0x10000000", "rsi": "32"},
+    "mem": [["0x10000000", 32, "secret as sec_seed"]]
+  },
+  {
+    "name": "signet_sha256_wipe",
+    "symbol": "ct_signet_sha256_wipe",
+    "expected": "secure",
+    "assert_rax_one": true,
+    "check_erasure": true,
+    "regs": {"rdi": "0x10000000", "rsi": "32"},
+    "mem": [["0x10000000", 32, "secret as sec_msg"]]
+  },
+  {
+    "name": "signet_sha3_256_wipe",
+    "symbol": "ct_signet_sha3_256_wipe",
+    "expected": "secure",
+    "assert_rax_one": true,
+    "check_erasure": true,
+    "regs": {"rdi": "0x10000000", "rsi": "32"},
+    "mem": [["0x10000000", 32, "secret as sec_msg"]]
+  },
+  {
+    "name": "signet_blake2b_wipe",
+    "symbol": "ct_signet_blake2b_wipe",
+    "expected": "secure",
+    "assert_rax_one": true,
+    "check_erasure": true,
+    "regs": {"rdi": "0x10000000", "rsi": "32"},
+    "mem": [["0x10000000", 32, "secret as sec_msg"]]
+  },
+  {
+    "name": "signet_hmac_sha256_wipe",
+    "symbol": "ct_signet_hmac_sha256_wipe",
+    "expected": "secure",
+    "assert_rax_one": true,
+    "check_erasure": true,
+    "regs": {"rdi": "0x10000000", "rsi": "32", "rdx": "0x10010000", "rcx": "32"},
+    "mem": [["0x10000000", 32, "nondet as pub_key"], ["0x10010000", 32, "secret as sec_msg"]]
+  }
+]

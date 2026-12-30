@@ -1,0 +1,13 @@
+Package {
+    name: "ctgrind_harness"
+    version: "0.1.0"
+    entry: "ctgrind_harness.main"
+    deps: [Dep { name: "signet" }]
+    ffi: Ffi {
+        symbols: ["blood_ctgrind_*"]
+        linux: Link {
+            c_sources: ["ctgrind_shim.c"]
+            c_flags: ["-O2", "-Wall", "-Wextra"]
+        }
+    }
+}
