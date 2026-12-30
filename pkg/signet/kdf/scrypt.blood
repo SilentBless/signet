@@ -1,0 +1,121 @@
+namespace signet.kdf
+
+@overflow(wrap)
+priv fn scrypt_salsa(mut x: [u32]) {
+    let original = [0u32; 16]
+    for i in 0..16u64 { original[i] = x[i] }
+    for _ in 0..4u64 {
+        let a = std.simd.u32x4.from_array([x[0], x[5], x[10], x[15]])
+        let b = std.simd.u32x4.from_array([x[4], x[9], x[14], x[3]])
+        let c = std.simd.u32x4.from_array([x[8], x[13], x[2], x[7]])
+        let d = std.simd.u32x4.from_array([x[12], x[1], x[6], x[11]])
+        b = b ^ std.simd.u32x4.rotate_left(a + d, 7u32)
+        c = c ^ std.simd.u32x4.rotate_left(b + a, 9u32)
+        d = d ^ std.simd.u32x4.rotate_left(c + b, 13u32)
+        a = a ^ std.simd.u32x4.rotate_left(d + c, 18u32)
+        let aa = std.simd.u32x4.to_array(a)
+        x[0] = aa[0]
+        x[5] = aa[1]
+        x[10] = aa[2]
+        x[15] = aa[3]
+        let ba = std.simd.u32x4.to_array(b)
+        x[4] = ba[0]
+        x[9] = ba[1]
+        x[14] = ba[2]
+        x[3] = ba[3]
+        let ca = std.simd.u32x4.to_array(c)
+        x[8] = ca[0]
+        x[13] = ca[1]
+        x[2] = ca[2]
+        x[7] = ca[3]
+        let da = std.simd.u32x4.to_array(d)
+        x[12] = da[0]
+        x[1] = da[1]
+        x[6] = da[2]
+        x[11] = da[3]
+        {
+        let a = std.simd.u32x4.from_array([x[0], x[5], x[10], x[15]])
+        let b = std.simd.u32x4.from_array([x[1], x[6], x[11], x[12]])
+        let c = std.simd.u32x4.from_array([x[2], x[7], x[8], x[13]])
+        let d = std.simd.u32x4.from_array([x[3], x[4], x[9], x[14]])
+        b = b ^ std.simd.u32x4.rotate_left(a + d, 7u32)
+        c = c ^ std.simd.u32x4.rotate_left(b + a, 9u32)
+        d = d ^ std.simd.u32x4.rotate_left(c + b, 13u32)
+        a = a ^ std.simd.u32x4.rotate_left(d + c, 18u32)
+        let aa = std.simd.u32x4.to_array(a)
+        x[0] = aa[0]
+        x[5] = aa[1]
+        x[10] = aa[2]
+        x[15] = aa[3]
+        let ba = std.simd.u32x4.to_array(b)
+        x[1] = ba[0]
+        x[6] = ba[1]
+        x[11] = ba[2]
+        x[12] = ba[3]
+        let ca = std.simd.u32x4.to_array(c)
+        x[2] = ca[0]
+        x[7] = ca[1]
+        x[8] = ca[2]
+        x[13] = ca[3]
+        let da = std.simd.u32x4.to_array(d)
+        x[3] = da[0]
+        x[4] = da[1]
+        x[9] = da[2]
+        x[14] = da[3]
+        }
+    }
+    for i in 0..16u64 { x[i] = x[i] + original[i] }
+    signet.wipe_u32(mut original)
+}
+priv fn scrypt_blockmix(mut x: [u32], mut y: [u32], r: u64) {
+    let t = [0u32; 16]
+    let blocks = 2u64 * r
+    for j in 0..16u64 { t[j] = x[(blocks - 1u64) * 16u64 + j] }
+    for i in 0..blocks {
+        for j in 0..16u64 { t[j] = t[j] ^ x[i * 16u64 + j] }
+        scrypt_salsa(mut t)
+        let dest = if (i & 1u64) == 0u64 { i >> 1 } else { r + (i >> 1) }
+        for j in 0..16u64 { y[dest * 16u64 + j] = t[j] }
+    }
+    for i in 0..blocks * 16u64 { x[i] = y[i] }
+    signet.wipe_u32(mut t)
+}
+/// RFC 7914 ROMix indexes memory using password-derived values.
+/// Argon2id uses data-independent access during the first half of its first pass.
+pub fn scrypt(password: [u8], salt: [u8], log_n: u32, r: u32, p: u32, mut dk: [u8]) -> () fails { signet.Error } {
+    if log_n < 1u32 || log_n > 22u32 || r == 0u32 || p == 0u32 || dk.len() == 0u64 { fail signet.Error.InvalidLength }
+    let n = 1u64 << log_n
+    let rr = r.to_u64()
+    let pp = p.to_u64()
+    if rr > 0xffffffffffffffffu64 / 128u64 / n || rr > 0xffffffffffffffffu64 / 128u64 / pp { fail signet.Error.LimitExceeded }
+    let bytes = 128u64 * rr
+    let words = 32u64 * rr
+    if bytes * pp > 137438953440u64 || dk.len() > 137438953440u64 { fail signet.Error.LimitExceeded }
+    let b: Vec<u8> = Vec.with_capacity(bytes * pp)
+    for _ in 0..bytes * pp { b.push(0u8) }
+    pbkdf2_hmac_sha256(password, salt, 1u32, mut b)?
+    let v: Vec<u32> = Vec.with_capacity(words * n)
+    for _ in 0..words * n { v.push(0u32) }
+    let x: Vec<u32> = Vec.with_capacity(words)
+    let y: Vec<u32> = Vec.with_capacity(words)
+    for _ in 0..words { x.push(0u32); y.push(0u32) }
+    for lane in 0..pp {
+        for j in 0..words { x[j] = std.bytes.load_u32_le(b, lane * bytes + j * 4u64) }
+        for i in 0..n {
+            for j in 0..words { v[i * words + j] = x[j] }
+            scrypt_blockmix(mut x, mut y, rr)
+        }
+        for _ in 0..n {
+            let index = (x[words - 16u64].to_u64() | (x[words - 15u64].to_u64() << 32)) & (n - 1u64)
+            for j in 0..words { x[j] = x[j] ^ v[index * words + j] }
+            scrypt_blockmix(mut x, mut y, rr)
+        }
+        for j in 0..words { std.bytes.store_u32_le_slice(mut b, lane * bytes + j * 4u64, x[j]) }
+    }
+    let result = try pbkdf2_hmac_sha256(password, b, 1u32, mut dk)
+    signet.wipe(mut b)
+    signet.wipe_u32(mut v)
+    signet.wipe_u32(mut x)
+    signet.wipe_u32(mut y)
+    match result { .Ok(_) => (), .Err(e) => fail e }
+}

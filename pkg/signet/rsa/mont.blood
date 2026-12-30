@@ -1,0 +1,437 @@
+namespace signet.rsa
+
+priv struct RsaMont {
+    priv n: [u64; 64],
+    priv rr: [u64; 64],
+    priv n0: [u64; 1],
+    priv limbs: u64,
+}
+
+pub struct PublicKey {
+    priv mont: RsaMont,
+    priv e: [u64; 64],
+    priv ebits: u64,
+    priv bits: u64,
+}
+
+pub struct PrivateKey {
+    priv pk: PublicKey,
+    priv d: [u64; 64],
+    priv p: RsaMont,
+    priv q: RsaMont,
+    priv dp: [u64; 64],
+    priv dq: [u64; 64],
+    priv qinv: [u64; 64],
+}
+
+priv fn rsa_mont_read(input: [u8], mut out: [u64]) -> u64 {
+    let count = std.num.min(input.len(), out.len() * 8u64)
+    let extra = input.len() - count
+    let excess = 0u64
+    for i in 0..extra { excess |= input[i].to_u64() }
+    for i in 0..count {
+        out[i >> 3] |= input[input.len() - 1u64 - i].to_u64() << ((i & 7u64) << 3)
+    }
+    signet.ct.is_zero_u64(excess)
+}
+
+priv fn rsa_mont_write(x: [u64], good: u64, mut out: [u8]) {
+    let mask = signet.ct.mask_u8(good.to_u8())
+    for i in 0..out.len() {
+        out[out.len() - 1u64 - i] = (x[i >> 3] >> ((i & 7u64) << 3)).to_u8() & mask
+    }
+}
+
+priv fn rsa_mont_bits(data: [u8]) -> u64 {
+    for i in 0..data.len() {
+        let x = data[i].to_u64()
+        if x != 0u64 { return ((data.len() - i) << 3) - (x.leading_zeros() - 56u64) }
+    }
+    0u64
+}
+
+priv fn rsa_mont_lt(a: [u64], b: [u64], limbs: u64) -> u64 {
+    let borrow = 0u64
+    for i in 0..limbs {
+        let (_, next) = signet.ct.sub_borrow_u64(a[i], b[i], borrow)
+        borrow = next
+    }
+    borrow
+}
+
+priv fn rsa_mont_nonzero(a: [u64], limbs: u64) -> u64 {
+    let acc = 0u64
+    for i in 0..limbs { acc |= a[i] }
+    signet.ct.is_zero_u64(acc) ^ 1u64
+}
+
+priv fn rsa_mont_sub(x: [u64], high: u64, m: RsaMont, mut diff: [u64]) -> u64 {
+    let borrow = 0u64
+    for i in 0..m.limbs {
+        let (word, next) = signet.ct.sub_borrow_u64(x[i], m.n[i], borrow)
+        diff[i] = word
+        borrow = next
+    }
+    let (_, underflow) = signet.ct.sub_borrow_u64(high, 0u64, borrow)
+    underflow
+}
+
+priv fn rsa_mont_shift_add(mut x: [u64], bit: u64, m: RsaMont, mut scratch: [u64]) {
+    let carry = bit
+    for i in 0..m.limbs {
+        let word = x[i]
+        x[i] = (word << 1) | carry
+        carry = word >> 63
+    }
+    let underflow = rsa_mont_sub(x, carry, m, mut scratch)
+    signet.ct.cmov_u64_slice(underflow ^ 1u64, mut x[0..m.limbs], scratch[0..m.limbs])
+}
+
+@overflow(wrap)
+priv fn rsa_mont_init(mut m: RsaMont) {
+    let inv = 1u64
+    for _ in 0..6u64 { inv *= 2u64 - m.n[0] * inv }
+    m.n0[0] = 0u64 - inv
+    let x = [0u64; 64]
+    let scratch = [0u64; 64]
+    x[0] = 1u64
+    for _ in 0..(m.limbs << 7) { rsa_mont_shift_add(mut x, 0u64, m, mut scratch) }
+    for i in 0..m.limbs { m.rr[i] = x[i] }
+    signet.wipe_u64(mut x)
+    signet.wipe_u64(mut scratch)
+}
+
+priv fn rsa_mont_empty() -> RsaMont {
+    RsaMont { n: [0u64; 64], rr: [0u64; 64], n0: [0u64; 1], limbs: 0u64 }
+}
+
+priv fn rsa_mont_wipe(mut m: RsaMont) {
+    signet.wipe_u64(mut m.n)
+    signet.wipe_u64(mut m.rr)
+    signet.wipe_u64(mut m.n0)
+    m.limbs = 0u64
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn rsa_mont_mac(acc: u64, x: u64, y: u64, carry: u64) -> (u64, u64) {
+    let w = x.mul_wide(y)
+    let (a, c1) = signet.ct.add_carry_u64(w.lo, acc, 0u64)
+    let (b, c2) = signet.ct.add_carry_u64(a, carry, 0u64)
+    (b, w.hi + c1 + c2)
+}
+
+// Coarsely integrated operand scanning, with an extra word for the final subtraction.
+@overflow(wrap)
+priv fn rsa_mont_mul(m: RsaMont, a: [u64], b: [u64], mut out: [u64]) {
+    let t = [0u64; 66]
+    let l = m.limbs
+    for i in 0..l {
+        let carry = 0u64
+        for j in 0..l {
+            let (word, next) = rsa_mont_mac(t[j], a[j], b[i], carry)
+            t[j] = word
+            carry = next
+        }
+        let (top, high) = signet.ct.add_carry_u64(t[l], carry, 0u64)
+        t[l] = top
+        t[l + 1u64] = high
+        let u = t[0] * m.n0[0]
+        let (_, first) = rsa_mont_mac(t[0], m.n[0], u, 0u64)
+        carry = first
+        for j in 1..l {
+            let (word, next) = rsa_mont_mac(t[j], m.n[j], u, carry)
+            t[j - 1u64] = word
+            carry = next
+        }
+        let (word, high2) = signet.ct.add_carry_u64(t[l], carry, 0u64)
+        t[l - 1u64] = word
+        t[l] = t[l + 1u64] + high2
+    }
+    let underflow = rsa_mont_sub(t, t[l], m, mut out)
+    signet.ct.cmov_u64_slice(underflow, mut out[0..l], t[0..l])
+    signet.wipe_u64(mut t)
+}
+
+priv fn rsa_mont_reduce(m: RsaMont, x: [u64], mut out: [u64]) {
+    let scratch = [0u64; 64]
+    for i in 0..m.limbs { out[i] = 0u64 }
+    let bit = x.len() << 6
+    while bit > 0u64 {
+        bit -= 1u64
+        rsa_mont_shift_add(mut out, (x[bit >> 6] >> (bit & 63u64)) & 1u64, m, mut scratch)
+    }
+    signet.wipe_u64(mut scratch)
+}
+
+priv fn rsa_mont_wide_mul(a: [u64], b: [u64], mut out: [u64]) {
+    for i in 0..a.len() {
+        let carry = 0u64
+        for j in 0..b.len() {
+            let (word, next) = rsa_mont_mac(out[i + j], a[i], b[j], carry)
+            out[i + j] = word
+            carry = next
+        }
+        out[i + b.len()] = carry
+    }
+}
+
+/// Import unsigned big-endian components. The modulus must have 2048 to 4096 bits.
+pub fn PublicKey.from_components(n_be: [u8], e_be: [u8]) -> PublicKey fails { signet.Error } {
+    let bits = rsa_mont_bits(n_be)
+    let ebits = rsa_mont_bits(e_be)
+    if bits < 2048u64 || bits > 4096u64 || ebits < 17u64 || ebits > bits { fail signet.Error.InvalidKey }
+    let k = PublicKey { mont: rsa_mont_empty(), e: [0u64; 64], ebits: ebits, bits: bits }
+    k.mont.limbs = (bits + 63u64) >> 6
+    rsa_mont_read(n_be, mut k.mont.n)
+    rsa_mont_read(e_be, mut k.e)
+    if (k.mont.n[0] & k.e[0] & 1u64) == 0u64 || rsa_mont_lt(k.e, k.mont.n, k.mont.limbs) == 0u64 {
+        fail signet.Error.InvalidKey
+    }
+    rsa_mont_init(mut k.mont)
+    k
+}
+
+pub fn PublicKey.modulus_len(k: PublicKey) -> u64 { (k.bits + 7u64) >> 3 }
+
+pub fn PrivateKey.from_components(n_be: [u8], e_be: [u8], d_be: [u8]) -> PrivateKey fails { signet.Error } {
+    let pk = PublicKey.from_components(n_be, e_be)?
+    let k = PrivateKey {
+        pk: move pk, d: [0u64; 64], p: rsa_mont_empty(), q: rsa_mont_empty(),
+        dp: [0u64; 64], dq: [0u64; 64], qinv: [0u64; 64],
+    }
+    errdefer k.wipe()
+    let good = rsa_mont_read(d_be, mut k.d[0..k.pk.mont.limbs]) &
+        rsa_mont_nonzero(k.d, k.pk.mont.limbs) & rsa_mont_lt(k.d, k.pk.mont.n, k.pk.mont.limbs)
+    if good == 0u64 { fail signet.Error.InvalidKey }
+    k
+}
+
+priv fn rsa_mont_prime_size(bytes: [u8], max_limbs: u64) -> u64 {
+    std.num.min((bytes.len() + 7u64) >> 3, max_limbs)
+}
+
+/// Import CRT components with the PKCS #1 convention `qinv = q^-1 mod p`.
+pub fn PrivateKey.from_crt(n_be: [u8], e_be: [u8], d_be: [u8], p_be: [u8], q_be: [u8], dp_be: [u8], dq_be: [u8], qinv_be: [u8]) -> PrivateKey fails { signet.Error } {
+    let k = PrivateKey.from_components(n_be, e_be, d_be)?
+    errdefer k.wipe()
+    k.p.limbs = rsa_mont_prime_size(p_be, k.pk.mont.limbs)
+    k.q.limbs = rsa_mont_prime_size(q_be, k.pk.mont.limbs)
+    if k.p.limbs == 0u64 || k.q.limbs == 0u64 { fail signet.Error.InvalidKey }
+    let good = rsa_mont_read(p_be, mut k.p.n[0..k.p.limbs]) & rsa_mont_read(q_be, mut k.q.n[0..k.q.limbs]) &
+        rsa_mont_read(dp_be, mut k.dp[0..k.p.limbs]) & rsa_mont_read(dq_be, mut k.dq[0..k.q.limbs]) &
+        rsa_mont_read(qinv_be, mut k.qinv[0..k.p.limbs]) & (k.p.n[0] & k.q.n[0] & 1u64)
+    let prod = [0u64; 128]
+    defer signet.wipe_u64(mut prod)
+    rsa_mont_wide_mul(k.p.n[0..k.p.limbs], k.q.n[0..k.q.limbs], mut prod)
+    let diff = 0u64
+    for i in 0..k.pk.mont.limbs { diff |= prod[i] ^ k.pk.mont.n[i] }
+    for i in k.pk.mont.limbs..128u64 { diff |= prod[i] }
+    let one = [0u64; 64]
+    one[0] = 1u64
+    good &= signet.ct.is_zero_u64(diff) & rsa_mont_lt(one, k.p.n, k.p.limbs) & rsa_mont_lt(one, k.q.n, k.q.limbs)
+    good &= rsa_mont_lt(k.dp, k.p.n, k.p.limbs) & rsa_mont_lt(k.dq, k.q.n, k.q.limbs) & rsa_mont_lt(k.qinv, k.p.n, k.p.limbs)
+    good &= rsa_mont_nonzero(k.dp, k.p.limbs) & rsa_mont_nonzero(k.dq, k.q.limbs) & rsa_mont_nonzero(k.qinv, k.p.limbs)
+    if good == 0u64 { fail signet.Error.InvalidKey }
+    rsa_mont_init(mut k.p)
+    rsa_mont_init(mut k.q)
+    // Reject a coefficient that is inconsistent with the imported factors.
+    let q_mod_p = [0u64; 64]
+    let q_mont = [0u64; 64]
+    let check = [0u64; 64]
+    defer signet.wipe_u64(mut q_mod_p)
+    defer signet.wipe_u64(mut q_mont)
+    defer signet.wipe_u64(mut check)
+    rsa_mont_reduce(k.p, k.q.n[0..k.q.limbs], mut q_mod_p)
+    rsa_mont_mul(k.p, q_mod_p, k.p.rr, mut q_mont)
+    rsa_mont_mul(k.p, q_mont, k.qinv, mut check)
+    for i in 0..k.p.limbs { diff |= check[i] ^ one[i] }
+    if signet.ct.is_zero_u64(diff) == 0u64 { fail signet.Error.InvalidKey }
+    k
+}
+
+pub fn PrivateKey.public_key(k: PrivateKey) -> PublicKey { k.pk.clone() }
+
+pub fn PrivateKey.wipe(mut k: PrivateKey) {
+    signet.wipe_u64(mut k.d)
+    rsa_mont_wipe(mut k.p)
+    rsa_mont_wipe(mut k.q)
+    signet.wipe_u64(mut k.dp)
+    signet.wipe_u64(mut k.dq)
+    signet.wipe_u64(mut k.qinv)
+}
+
+priv fn rsa_mont_public(k: PublicKey, base: [u64], mut out: [u64]) {
+    let one = [0u64; 64]
+    one[0] = 1u64
+    let x = [0u64; 64]
+    let acc = [0u64; 64]
+    let tmp = [0u64; 64]
+    let l = k.mont.limbs
+    rsa_mont_mul(k.mont, base, k.mont.rr, mut x)
+    for i in 0..l { acc[i] = x[i] }
+    let bit = k.ebits - 1u64
+    while bit > 0u64 {
+        bit -= 1u64
+        rsa_mont_mul(k.mont, acc, acc, mut tmp)
+        if ((k.e[bit >> 6] >> (bit & 63u64)) & 1u64) != 0u64 {
+            rsa_mont_mul(k.mont, tmp, x, mut acc)
+        } else {
+            for i in 0..l { acc[i] = tmp[i] }
+        }
+    }
+    rsa_mont_mul(k.mont, acc, one, mut out)
+    signet.wipe_u64(mut x)
+    signet.wipe_u64(mut acc)
+    signet.wipe_u64(mut tmp)
+}
+
+priv fn rsa_mont_window(m: RsaMont, exp: [u64], base: [u64], mut out: [u64]) {
+    let one = [0u64; 64]
+    one[0] = 1u64
+    let l = m.limbs
+    let powers = [0u64; 1024]
+    let acc = [0u64; 64]
+    let tmp = [0u64; 64]
+    let selected = [0u64; 64]
+    rsa_mont_mul(m, one, m.rr, mut acc)
+    for i in 0..l { powers[i] = acc[i] }
+    rsa_mont_mul(m, base, m.rr, mut powers[l..2u64 * l])
+    for row in 2..16u64 {
+        let last = (row - 1u64) * l
+        rsa_mont_mul(m, powers[last..last + l], powers[l..2u64 * l], mut tmp)
+        for i in 0..l { powers[row * l + i] = tmp[i] }
+    }
+    let bit = l << 6
+    while bit > 0u64 {
+        bit -= 4u64
+        rsa_mont_mul(m, acc, acc, mut tmp)
+        rsa_mont_mul(m, tmp, tmp, mut acc)
+        rsa_mont_mul(m, acc, acc, mut tmp)
+        rsa_mont_mul(m, tmp, tmp, mut acc)
+        let digit = (exp[bit >> 6] >> (bit & 63u64)) & 15u64
+        for row in 0..16u64 {
+            let offset = row * l
+            signet.ct.cmov_u64_slice(signet.ct.eq_u64(row, digit), mut selected[0..l], powers[offset..offset + l])
+        }
+        rsa_mont_mul(m, acc, selected, mut tmp)
+        for i in 0..l { acc[i] = tmp[i] }
+    }
+    rsa_mont_mul(m, acc, one, mut out)
+    signet.wipe_u64(mut powers)
+    signet.wipe_u64(mut acc)
+    signet.wipe_u64(mut tmp)
+    signet.wipe_u64(mut selected)
+}
+
+priv fn rsa_mont_crt(k: PrivateKey, base: [u64], mut out: [u64]) {
+    let p = k.p.limbs
+    let q = k.q.limbs
+    let reduced = [0u64; 64]
+    let mp = [0u64; 64]
+    let mq = [0u64; 64]
+    let tmp = [0u64; 64]
+    let h = [0u64; 64]
+    let product = [0u64; 128]
+    rsa_mont_reduce(k.p, base, mut reduced)
+    rsa_mont_window(k.p, k.dp, reduced, mut mp)
+    rsa_mont_reduce(k.q, base, mut reduced)
+    rsa_mont_window(k.q, k.dq, reduced, mut mq)
+    rsa_mont_reduce(k.p, mq[0..q], mut reduced)
+    let borrow = 0u64
+    for i in 0..p {
+        let (word, next) = signet.ct.sub_borrow_u64(mp[i], reduced[i], borrow)
+        tmp[i] = word
+        borrow = next
+    }
+    let mask = signet.ct.mask_u64(borrow)
+    let carry = 0u64
+    for i in 0..p {
+        let (word, next) = signet.ct.add_carry_u64(tmp[i], k.p.n[i] & mask, carry)
+        tmp[i] = word
+        carry = next
+    }
+    rsa_mont_mul(k.p, tmp, k.p.rr, mut reduced)
+    rsa_mont_mul(k.p, reduced, k.qinv, mut h)
+    // Garner recombination: mq + q * ((mp - mq) * qinv mod p).
+    for i in 0..q { product[i] = mq[i] }
+    rsa_mont_wide_mul(h[0..p], k.q.n[0..q], mut product)
+    for i in 0..out.len() { out[i] = product[i] }
+    signet.wipe_u64(mut reduced)
+    signet.wipe_u64(mut mp)
+    signet.wipe_u64(mut mq)
+    signet.wipe_u64(mut tmp)
+    signet.wipe_u64(mut h)
+    signet.wipe_u64(mut product)
+}
+
+// Internal public exponentiation when `input[0] == 0x00` already guarantees `input < 2^(8*(size-1)) <= n`.
+priv fn rsa_ep_oaep_unchecked(k: PublicKey, input: [u8], mut out: [u8]) -> u64 {
+    let size = k.modulus_len()
+    let base = [0u64; 64]
+    let result = [0u64; 64]
+    let _ = rsa_mont_read(input, mut base)
+    rsa_mont_public(k, base, mut result)
+    rsa_mont_write(result, 1u64, mut out[0..size])
+    signet.wipe_u64(mut base)
+    signet.wipe_u64(mut result)
+    size
+}
+
+/// Apply the raw public operation. The input and result are modulus-length big-endian bytes.
+pub fn rsa_ep(k: PublicKey, input: [u8], mut out: [u8]) -> u64 fails { signet.Error } {
+    let size = k.modulus_len()
+    if input.len() != size { fail signet.Error.InvalidLength }
+    if out.len() < size { fail signet.Error.BufferTooSmall { required: size } }
+    let base = [0u64; 64]
+    let result = [0u64; 64]
+    rsa_mont_read(input, mut base)
+    let good = rsa_mont_lt(base, k.mont.n, k.mont.limbs)
+    let mask = signet.ct.mask_u64(good)
+    for i in 0..k.mont.limbs { base[i] &= mask }
+    rsa_mont_public(k, base, mut result)
+    rsa_mont_write(result, good, mut out[0..size])
+    signet.wipe_u64(mut base)
+    signet.wipe_u64(mut result)
+    if good == 0u64 { fail signet.Error.InvalidEncoding }
+    size
+}
+
+priv fn rsa_mont_private_bytes(k: PrivateKey, input: [u8], mut out: [u8]) -> u64 {
+    let base = [0u64; 64]
+    let result = [0u64; 64]
+    let check = [0u64; 64]
+    let l = k.pk.mont.limbs
+    rsa_mont_read(input, mut base)
+    let good = rsa_mont_lt(base, k.pk.mont.n, l)
+    let mask = signet.ct.mask_u64(good)
+    for i in 0..l { base[i] &= mask }
+    if k.p.limbs == 0u64 {
+        rsa_mont_window(k.pk.mont, k.d, base, mut result)
+    } else {
+        rsa_mont_crt(k, base[0..l], mut result[0..l])
+    }
+    // Never release a private result unless it passes public re-exponentiation.
+    let in_range = rsa_mont_lt(result, k.pk.mont.n, l)
+    let result_mask = signet.ct.mask_u64(in_range)
+    for i in 0..l { result[i] &= result_mask }
+    rsa_mont_public(k.pk, result, mut check)
+    let diff = 0u64
+    for i in 0..l { diff |= check[i] ^ base[i] }
+    good &= in_range & signet.ct.is_zero_u64(diff)
+    rsa_mont_write(result, good, mut out)
+    signet.wipe_u64(mut base)
+    signet.wipe_u64(mut result)
+    signet.wipe_u64(mut check)
+    good
+}
+
+/// Apply the raw private operation. Use an authenticated encoding such as OAEP or PSS.
+pub fn rsa_dp(k: PrivateKey, input: [u8], mut out: [u8]) -> u64 fails { signet.Error } {
+    errdefer signet.wipe(mut out)
+    let size = k.pk.modulus_len()
+    if input.len() != size { fail signet.Error.AuthFailed }
+    if out.len() < size { fail signet.Error.BufferTooSmall { required: size } }
+    if rsa_mont_private_bytes(k, input, mut out[0..size]) == 0u64 { fail signet.Error.AuthFailed }
+    size
+}

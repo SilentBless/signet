@@ -1,0 +1,207 @@
+namespace signet.hash
+
+pub const SHA256_BLOCK_LEN: u64 = 64u64
+pub const SHA256_OUT_LEN: u64 = 32u64
+pub const SHA224_OUT_LEN: u64 = 28u64
+
+priv const sha256_K: [u32; 64] = [0x428a2f98u32, 0x71374491u32, 0xb5c0fbcfu32, 0xe9b5dba5u32, 0x3956c25bu32, 0x59f111f1u32, 0x923f82a4u32, 0xab1c5ed5u32, 0xd807aa98u32, 0x12835b01u32, 0x243185beu32, 0x550c7dc3u32, 0x72be5d74u32, 0x80deb1feu32, 0x9bdc06a7u32, 0xc19bf174u32, 0xe49b69c1u32, 0xefbe4786u32, 0x0fc19dc6u32, 0x240ca1ccu32, 0x2de92c6fu32, 0x4a7484aau32, 0x5cb0a9dcu32, 0x76f988dau32, 0x983e5152u32, 0xa831c66du32, 0xb00327c8u32, 0xbf597fc7u32, 0xc6e00bf3u32, 0xd5a79147u32, 0x06ca6351u32, 0x14292967u32, 0x27b70a85u32, 0x2e1b2138u32, 0x4d2c6dfcu32, 0x53380d13u32, 0x650a7354u32, 0x766a0abbu32, 0x81c2c92eu32, 0x92722c85u32, 0xa2bfe8a1u32, 0xa81a664bu32, 0xc24b8b70u32, 0xc76c51a3u32, 0xd192e819u32, 0xd6990624u32, 0xf40e3585u32, 0x106aa070u32, 0x19a4c116u32, 0x1e376c08u32, 0x2748774cu32, 0x34b0bcb5u32, 0x391c0cb3u32, 0x4ed8aa4au32, 0x5b9cca4fu32, 0x682e6ff3u32, 0x748f82eeu32, 0x78a5636fu32, 0x84c87814u32, 0x8cc70208u32, 0x90befffau32, 0xa4506cebu32, 0xbef9a3f7u32, 0xc67178f2u32]
+
+pub struct Sha256 {
+    priv state: [u32; 8],
+    priv buffer: [u8; 64],
+    priv buf_len: u64,
+    priv bytes_lo: u64,
+}
+
+pub fn Sha256.new() -> Sha256 {
+    Sha256 { state: [0x6a09e667u32, 0xbb67ae85u32, 0x3c6ef372u32, 0xa54ff53au32, 0x510e527fu32, 0x9b05688cu32, 0x1f83d9abu32, 0x5be0cd19u32], buffer: [0u8; 64], buf_len: 0u64, bytes_lo: 0u64 }
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn sha256_round(a: u32, b: u32, c: u32, mut d: u32, e: u32, f: u32, g: u32, mut h: u32, wk: u32) {
+    let t = h + (e.rotate_right(6u32) ^ e.rotate_right(11u32) ^ e.rotate_right(25u32)) + (g ^ (e & (f ^ g))) + wk
+    d += t
+    h = t + (a.rotate_right(2u32) ^ a.rotate_right(13u32) ^ a.rotate_right(22u32)) + ((a & (b ^ c)) ^ (b & c))
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn sha256_slide(a: simd<u32, 4>, b: simd<u32, 4>) -> simd<u32, 4> {
+    let x = std.simd.u32x4.to_array(a)
+    let y = std.simd.u32x4.to_array(b)
+    std.simd.u32x4.from_array([x[1], x[2], x[3], y[0]])
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn sha256_step(a: simd<u32, 4>, b: simd<u32, 4>, c: simd<u32, 4>, d: simd<u32, 4>, last: simd<u32, 4>) -> simd<u32, 4> {
+    let x = sha256_slide(a, b)
+    let sum = a + sha256_slide(c, d) + (std.simd.u32x4.rotate_right(x, 7u32) ^ std.simd.u32x4.rotate_right(x, 18u32) ^ (x >> 3u32))
+    let prev = std.simd.u32x4.to_array(last)
+    let lo = std.simd.u32x4.from_array([prev[2], prev[3], 0u32, 0u32])
+    let tmp = sum + (std.simd.u32x4.rotate_right(lo, 17u32) ^ std.simd.u32x4.rotate_right(lo, 19u32) ^ (lo >> 10u32))
+    let t = std.simd.u32x4.to_array(tmp)
+    let hi = std.simd.u32x4.from_array([0u32, 0u32, t[0], t[1]])
+    tmp + (std.simd.u32x4.rotate_right(hi, 17u32) ^ std.simd.u32x4.rotate_right(hi, 19u32) ^ (hi >> 10u32))
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn sha256_r16(mut w: [simd<u32, 4>; 4], mut a: u32, mut b: u32, mut c: u32, mut d: u32, mut e: u32, mut f: u32, mut g: u32, mut h: u32, base: u64, next: bool) {
+    let k0 = std.simd.u32x4.to_array(w[0] + std.simd.u32x4.load_slice(sha256_K, base))
+    sha256_round(a, b, c, mut d, e, f, g, mut h, k0[0])
+    sha256_round(h, a, b, mut c, d, e, f, mut g, k0[1])
+    sha256_round(g, h, a, mut b, c, d, e, mut f, k0[2])
+    sha256_round(f, g, h, mut a, b, c, d, mut e, k0[3])
+    if next { w[0] = sha256_step(w[0], w[1], w[2], w[3], w[3]) }
+    let k1 = std.simd.u32x4.to_array(w[1] + std.simd.u32x4.load_slice(sha256_K, base + 4))
+    sha256_round(e, f, g, mut h, a, b, c, mut d, k1[0])
+    sha256_round(d, e, f, mut g, h, a, b, mut c, k1[1])
+    sha256_round(c, d, e, mut f, g, h, a, mut b, k1[2])
+    sha256_round(b, c, d, mut e, f, g, h, mut a, k1[3])
+    if next { w[1] = sha256_step(w[1], w[2], w[3], w[0], w[0]) }
+    let k2 = std.simd.u32x4.to_array(w[2] + std.simd.u32x4.load_slice(sha256_K, base + 8))
+    sha256_round(a, b, c, mut d, e, f, g, mut h, k2[0])
+    sha256_round(h, a, b, mut c, d, e, f, mut g, k2[1])
+    sha256_round(g, h, a, mut b, c, d, e, mut f, k2[2])
+    sha256_round(f, g, h, mut a, b, c, d, mut e, k2[3])
+    if next { w[2] = sha256_step(w[2], w[3], w[0], w[1], w[1]) }
+    let k3 = std.simd.u32x4.to_array(w[3] + std.simd.u32x4.load_slice(sha256_K, base + 12))
+    sha256_round(e, f, g, mut h, a, b, c, mut d, k3[0])
+    sha256_round(d, e, f, mut g, h, a, b, mut c, k3[1])
+    sha256_round(c, d, e, mut f, g, h, a, mut b, k3[2])
+    sha256_round(b, c, d, mut e, f, g, h, mut a, k3[3])
+    if next { w[3] = sha256_step(w[3], w[0], w[1], w[2], w[2]) }
+}
+
+@overflow(wrap)
+priv fn sha256_compress(mut state: [u32; 8], block: [u8]) {
+    let w = [
+        std.simd.u32x4.from_array([std.bytes.load_u32_be(block, 0), std.bytes.load_u32_be(block, 4), std.bytes.load_u32_be(block, 8), std.bytes.load_u32_be(block, 12)]),
+        std.simd.u32x4.from_array([std.bytes.load_u32_be(block, 16), std.bytes.load_u32_be(block, 20), std.bytes.load_u32_be(block, 24), std.bytes.load_u32_be(block, 28)]),
+        std.simd.u32x4.from_array([std.bytes.load_u32_be(block, 32), std.bytes.load_u32_be(block, 36), std.bytes.load_u32_be(block, 40), std.bytes.load_u32_be(block, 44)]),
+        std.simd.u32x4.from_array([std.bytes.load_u32_be(block, 48), std.bytes.load_u32_be(block, 52), std.bytes.load_u32_be(block, 56), std.bytes.load_u32_be(block, 60)])
+    ]
+    let a = state[0]
+    let b = state[1]
+    let c = state[2]
+    let d = state[3]
+    let e = state[4]
+    let f = state[5]
+    let g = state[6]
+    let h = state[7]
+    sha256_r16(mut w, mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h, 0, true)
+    sha256_r16(mut w, mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h, 16, true)
+    sha256_r16(mut w, mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h, 32, true)
+    sha256_r16(mut w, mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h, 48, false)
+    state[0] += a
+    state[1] += b
+    state[2] += c
+    state[3] += d
+    state[4] += e
+    state[5] += f
+    state[6] += g
+    state[7] += h
+}
+
+@overflow(wrap)
+pub fn Sha256.update(mut h: Sha256, data: [u8]) {
+    let old = h.bytes_lo
+    h.bytes_lo += data.len()
+    let _ = old
+    let at = 0u64
+    if h.buf_len > 0u64 {
+        while at < data.len() && h.buf_len < 64u64 {
+            h.buffer[h.buf_len] = data[at]
+            h.buf_len += 1u64
+            at += 1u64
+        }
+        if h.buf_len == 64u64 {
+            sha256_compress(mut h.state, h.buffer)
+            h.buf_len = 0u64
+        }
+    }
+    while data.len() - at >= 64u64 {
+        sha256_compress(mut h.state, data[at..at + 64u64])
+        at += 64u64
+    }
+    while at < data.len() {
+        h.buffer[h.buf_len] = data[at]
+        h.buf_len += 1u64
+        at += 1u64
+    }
+}
+
+@overflow(wrap)
+pub fn Sha256.finalize(x: Sha256) -> [u8; 32] {
+    let h = x.clone()
+    h.buffer[h.buf_len] = 0x80u8
+    h.buf_len += 1u64
+    if h.buf_len > 56u64 {
+        for i in h.buf_len..64u64 { h.buffer[i] = 0u8 }
+        sha256_compress(mut h.state, h.buffer)
+        h.buf_len = 0u64
+    }
+    for i in h.buf_len..56u64 { h.buffer[i] = 0u8 }
+    std.bytes.store_u64_be_slice(mut h.buffer, 56u64, h.bytes_lo << 3)
+    sha256_compress(mut h.state, h.buffer)
+    let out = [0u8; 32]
+    for i in 0..8u64 { std.bytes.store_u32_be_slice(mut out, i * 4u64, h.state[i]) }
+    h.wipe()
+    out
+}
+
+pub fn Sha256.finalize_into(h: Sha256, mut out: [u8]) fails { signet.Error } {
+    if out.len() < 32u64 { fail signet.Error.BufferTooSmall { required: 32u64 } }
+    let digest = h.finalize()
+    for i in 0..32u64 { out[i] = digest[i] }
+}
+
+pub fn Sha256.wipe(mut h: Sha256) {
+    signet.wipe_u32(mut h.state)
+    signet.wipe(mut h.buffer)
+    h.buf_len = 0u64
+    h.bytes_lo = 0u64
+}
+
+pub fn Sha256.reset(mut h: Sha256) { h = Sha256.new() }
+
+pub fn sha256(data: [u8]) -> [u8; 32] {
+    let h = Sha256.new()
+    h.update(data)
+    h.finalize()
+}
+
+pub struct Sha224 { priv inner: Sha256 }
+
+pub fn Sha224.new() -> Sha224 {
+    let inner = Sha256.new()
+    inner.state = [0xc1059ed8u32, 0x367cd507u32, 0x3070dd17u32, 0xf70e5939u32, 0xffc00b31u32, 0x68581511u32, 0x64f98fa7u32, 0xbefa4fa4u32]
+    Sha224 { inner: inner }
+}
+
+pub fn Sha224.update(mut h: Sha224, data: [u8]) { h.inner.update(data) }
+
+pub fn Sha224.finalize(h: Sha224) -> [u8; 28] {
+    let full = h.inner.finalize()
+    let out = [0u8; 28]
+    for i in 0..28u64 { out[i] = full[i] }
+    signet.wipe(mut full)
+    out
+}
+
+pub fn Sha224.finalize_into(h: Sha224, mut out: [u8]) fails { signet.Error } {
+    if out.len() < 28u64 { fail signet.Error.BufferTooSmall { required: 28u64 } }
+    let digest = h.finalize()
+    for i in 0..28u64 { out[i] = digest[i] }
+}
+
+pub fn Sha224.wipe(mut h: Sha224) { h.inner.wipe() }
+pub fn Sha224.reset(mut h: Sha224) { h = Sha224.new() }
+
+pub fn sha224(data: [u8]) -> [u8; 28] {
+    let h = Sha224.new()
+    h.update(data)
+    h.finalize()
+}

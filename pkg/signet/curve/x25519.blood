@@ -1,0 +1,667 @@
+namespace signet.curve
+
+// Constant-time GF(2^255 - 19) field arithmetic using 5x51-bit limbs and X25519 (RFC 7748).
+// Invariant on every Fe25519 returned by field operations:
+//   limbs[0] < 2^51 + 128, and limbs[1..5] < 2^51.
+
+priv const FE25519_MASK51: u64 = 0x0007_ffff_ffff_ffffu64
+
+// 4 * p in 5x51-bit limbs, used to keep subtraction strictly positive without borrows.
+priv const FE25519_FOUR_P0: u64 = 0x001f_ffff_ffff_ffb4u64
+priv const FE25519_FOUR_P1234: u64 = 0x001f_ffff_ffff_fffcu64
+
+// 256-bit little-endian words of p = 2^255 - 19 for strict canonical decoding.
+priv const FE25519_P_W0: u64 = 0xffff_ffff_ffff_ffedu64
+priv const FE25519_P_W1: u64 = 0xffff_ffff_ffff_ffffu64
+priv const FE25519_P_W2: u64 = 0xffff_ffff_ffff_ffffu64
+priv const FE25519_P_W3: u64 = 0x7fff_ffff_ffff_ffffu64
+
+// RFC 7748 §5 Montgomery constant a24 = (486662 - 2) / 4 = 121665.
+priv const X25519_A24: u64 = 121665u64
+
+// Non-negative square root of -1 in GF(2^255 - 19): +2^((p - 1) / 4) mod p (RFC 8032 / RFC 9496 §4.1).
+priv const FE25519_SQRT_M1_LIMBS: [u64; 5] = [
+    0x61b274a0ea0b0u64,
+    0x0d5a5fc8f189du64,
+    0x7ef5e9cbd0c60u64,
+    0x78595a6804c9eu64,
+    0x2b8324804fc1du64,
+]
+
+/// Element of GF(2^255 - 19) represented as 5 radix-2^51 limbs (`sum_{i=0..4} limbs[i] * 2^(51*i)`).
+@derive(Copy)
+pub struct Fe25519 {
+    priv limbs: [u64; 5]
+}
+
+@inline(always)
+pub fn Fe25519.zero() -> Fe25519 {
+    Fe25519 { limbs: [0u64, 0u64, 0u64, 0u64, 0u64] }
+}
+
+@inline(always)
+pub fn Fe25519.one() -> Fe25519 {
+    Fe25519 { limbs: [1u64, 0u64, 0u64, 0u64, 0u64] }
+}
+
+@inline(always)
+pub fn Fe25519.minus_one() -> Fe25519 {
+    Fe25519 {
+        limbs: [
+            0x7ffffffffffecu64,
+            0x7ffffffffffffu64,
+            0x7ffffffffffffu64,
+            0x7ffffffffffffu64,
+            0x7ffffffffffffu64,
+        ]
+    }
+}
+
+@inline(always)
+pub fn Fe25519.sqrt_m1() -> Fe25519 {
+    Fe25519 { limbs: FE25519_SQRT_M1_LIMBS }
+}
+
+@inline(always)
+priv fn fe25519_from_limbs(limbs: [u64; 5]) -> Fe25519 {
+    Fe25519 { limbs }
+}
+
+@inline(always)
+priv fn fe25519_store_words(a: Fe25519, mut dst: [u64], at: u64) {
+    dst[at] = a.limbs[0]
+    dst[at + 1u64] = a.limbs[1]
+    dst[at + 2u64] = a.limbs[2]
+    dst[at + 3u64] = a.limbs[3]
+    dst[at + 4u64] = a.limbs[4]
+}
+
+@inline(always)
+priv fn fe25519_load_words(src: [u64], at: u64) -> Fe25519 {
+    Fe25519 {
+        limbs: [
+            src[at],
+            src[at + 1u64],
+            src[at + 2u64],
+            src[at + 3u64],
+            src[at + 4u64],
+        ]
+    }
+}
+
+@inline(always)
+pub fn Fe25519.wipe(mut a: Fe25519) {
+    signet.wipe_u64(mut a.limbs)
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn fe25519_weak_reduce(l0_in: u64, l1_in: u64, l2_in: u64, l3_in: u64, l4_in: u64) -> Fe25519 {
+    let l0 = l0_in
+    let l1 = l1_in
+    let l2 = l2_in
+    let l3 = l3_in
+    let l4 = l4_in
+
+    let c0 = l0 >> 51u64
+    l0 &= FE25519_MASK51
+    l1 += c0
+
+    let c1 = l1 >> 51u64
+    l1 &= FE25519_MASK51
+    l2 += c1
+
+    let c2 = l2 >> 51u64
+    l2 &= FE25519_MASK51
+    l3 += c2
+
+    let c3 = l3 >> 51u64
+    l3 &= FE25519_MASK51
+    l4 += c3
+
+    let c4 = l4 >> 51u64
+    l4 &= FE25519_MASK51
+    l0 += c4 * 19u64
+
+    Fe25519 { limbs: [l0, l1, l2, l3, l4] }
+}
+
+/// Decodes 32 little-endian bytes while masking MSB bit 255 (RFC 7748 §5 / RFC 9496 §4.3.4).
+@inline
+@overflow(wrap)
+pub fn Fe25519.from_bytes_masked(b: [u8; 32]) -> Fe25519 {
+    let l0 = std.bytes.load_u64_le(b, 0u64) & FE25519_MASK51
+    let l1 = (std.bytes.load_u64_le(b, 6u64) >> 3u64) & FE25519_MASK51
+    let l2 = (std.bytes.load_u64_le(b, 12u64) >> 6u64) & FE25519_MASK51
+    let l3 = (std.bytes.load_u64_le(b, 19u64) >> 1u64) & FE25519_MASK51
+    let l4 = (std.bytes.load_u64_le(b, 24u64) >> 12u64) & FE25519_MASK51
+    Fe25519 { limbs: [l0, l1, l2, l3, l4] }
+}
+
+/// Strictly decodes a canonical 256-bit little-endian integer in `[0, p - 1]`, returning `.None` if `>= p`.
+@overflow(wrap)
+pub fn Fe25519.from_bytes_canonical(b: [u8; 32]) -> Option<Fe25519> {
+    let w0 = std.bytes.load_u64_le(b, 0u64)
+    let w1 = std.bytes.load_u64_le(b, 8u64)
+    let w2 = std.bytes.load_u64_le(b, 16u64)
+    let w3 = std.bytes.load_u64_le(b, 24u64)
+
+    let (_, br0) = signet.ct.sub_borrow_u64(w0, FE25519_P_W0, 0u64)
+    let (_, br1) = signet.ct.sub_borrow_u64(w1, FE25519_P_W1, br0)
+    let (_, br2) = signet.ct.sub_borrow_u64(w2, FE25519_P_W2, br1)
+    let (_, br3) = signet.ct.sub_borrow_u64(w3, FE25519_P_W3, br2)
+
+    if signet.ct.barrier_u64(br3) == 0u64 {
+        return .None
+    }
+    .Some(Fe25519.from_bytes_masked(b))
+}
+
+/// Canonically reduces `a` modulo `p = 2^255 - 19` into `[0, p - 1]` and encodes as 32 little-endian bytes.
+@overflow(wrap)
+pub fn Fe25519.to_bytes(a: Fe25519) -> [u8; 32] {
+    let r = fe25519_weak_reduce(a.limbs[0], a.limbs[1], a.limbs[2], a.limbs[3], a.limbs[4])
+    let l0 = r.limbs[0]
+    let l1 = r.limbs[1]
+    let l2 = r.limbs[2]
+    let l3 = r.limbs[3]
+    let l4 = r.limbs[4]
+
+    // q = floor((L + 19) / 2^255) in {0, 1}, equal to 1 iff L >= p.
+    let q = (l0 + 19u64) >> 51u64
+    q = (l1 + q) >> 51u64
+    q = (l2 + q) >> 51u64
+    q = (l3 + q) >> 51u64
+    q = (l4 + q) >> 51u64
+
+    l0 += 19u64 * q
+    let c0 = l0 >> 51u64
+    l0 &= FE25519_MASK51
+    l1 += c0
+    let c1 = l1 >> 51u64
+    l1 &= FE25519_MASK51
+    l2 += c1
+    let c2 = l2 >> 51u64
+    l2 &= FE25519_MASK51
+    l3 += c2
+    let c3 = l3 >> 51u64
+    l3 &= FE25519_MASK51
+    l4 = (l4 + c3) & FE25519_MASK51
+
+    let w0 = l0 | (l1 << 51u64)
+    let w1 = (l1 >> 13u64) | (l2 << 38u64)
+    let w2 = (l2 >> 26u64) | (l3 << 25u64)
+    let w3 = (l3 >> 39u64) | (l4 << 12u64)
+
+    let out = [0u8; 32]
+    std.bytes.store_u64_le_slice(mut out, 0u64, w0)
+    std.bytes.store_u64_le_slice(mut out, 8u64, w1)
+    std.bytes.store_u64_le_slice(mut out, 16u64, w2)
+    std.bytes.store_u64_le_slice(mut out, 24u64, w3)
+    out
+}
+
+@inline(always)
+@overflow(wrap)
+pub fn Fe25519.add(a: Fe25519, b: Fe25519) -> Fe25519 {
+    fe25519_weak_reduce(
+        a.limbs[0] + b.limbs[0],
+        a.limbs[1] + b.limbs[1],
+        a.limbs[2] + b.limbs[2],
+        a.limbs[3] + b.limbs[3],
+        a.limbs[4] + b.limbs[4],
+    )
+}
+
+@inline(always)
+@overflow(wrap)
+pub fn Fe25519.sub(a: Fe25519, b: Fe25519) -> Fe25519 {
+    fe25519_weak_reduce(
+        (a.limbs[0] + FE25519_FOUR_P0) - b.limbs[0],
+        (a.limbs[1] + FE25519_FOUR_P1234) - b.limbs[1],
+        (a.limbs[2] + FE25519_FOUR_P1234) - b.limbs[2],
+        (a.limbs[3] + FE25519_FOUR_P1234) - b.limbs[3],
+        (a.limbs[4] + FE25519_FOUR_P1234) - b.limbs[4],
+    )
+}
+
+@inline
+pub fn Fe25519.neg(a: Fe25519) -> Fe25519 {
+    Fe25519.zero().sub(a)
+}
+
+@inline(always)
+priv fn fe25519_add128(lo: u64, hi: u64, w: std.u64.Wide) -> (u64, u64) {
+    let (nlo, c) = std.u64.carrying_add(lo, w.lo, false)
+    let (nhi, _) = std.u64.carrying_add(hi, w.hi, c)
+    (nlo, nhi)
+}
+
+@inline(always)
+priv fn fe25519_add128_u64(lo: u64, hi: u64, v: u64) -> (u64, u64) {
+    let (nlo, c) = std.u64.carrying_add(lo, v, false)
+    let (nhi, _) = std.u64.carrying_add(hi, 0u64, c)
+    (nlo, nhi)
+}
+
+@inline
+@overflow(wrap)
+pub fn Fe25519.mul(a: Fe25519, b: Fe25519) -> Fe25519 {
+    let a0 = a.limbs[0]
+    let a1 = a.limbs[1]
+    let a2 = a.limbs[2]
+    let a3 = a.limbs[3]
+    let a4 = a.limbs[4]
+
+    let b0 = b.limbs[0]
+    let b1 = b.limbs[1]
+    let b2 = b.limbs[2]
+    let b3 = b.limbs[3]
+    let b4 = b.limbs[4]
+
+    let b1_19 = b1 * 19u64
+    let b2_19 = b2 * 19u64
+    let b3_19 = b3 * 19u64
+    let b4_19 = b4 * 19u64
+
+    // t0 = a0*b0 + 19*(a1*b4 + a2*b3 + a3*b2 + a4*b1)
+    let w0 = a0.mul_wide(b0)
+    let (t0_lo, t0_hi) = fe25519_add128(w0.lo, w0.hi, a1.mul_wide(b4_19))
+    let (t0_lo, t0_hi) = fe25519_add128(t0_lo, t0_hi, a2.mul_wide(b3_19))
+    let (t0_lo, t0_hi) = fe25519_add128(t0_lo, t0_hi, a3.mul_wide(b2_19))
+    let (t0_lo, t0_hi) = fe25519_add128(t0_lo, t0_hi, a4.mul_wide(b1_19))
+
+    // t1 = a0*b1 + a1*b0 + 19*(a2*b4 + a3*b3 + a4*b2)
+    let w1 = a0.mul_wide(b1)
+    let (t1_lo, t1_hi) = fe25519_add128(w1.lo, w1.hi, a1.mul_wide(b0))
+    let (t1_lo, t1_hi) = fe25519_add128(t1_lo, t1_hi, a2.mul_wide(b4_19))
+    let (t1_lo, t1_hi) = fe25519_add128(t1_lo, t1_hi, a3.mul_wide(b3_19))
+    let (t1_lo, t1_hi) = fe25519_add128(t1_lo, t1_hi, a4.mul_wide(b2_19))
+
+    // t2 = a0*b2 + a1*b1 + a2*b0 + 19*(a3*b4 + a4*b3)
+    let w2 = a0.mul_wide(b2)
+    let (t2_lo, t2_hi) = fe25519_add128(w2.lo, w2.hi, a1.mul_wide(b1))
+    let (t2_lo, t2_hi) = fe25519_add128(t2_lo, t2_hi, a2.mul_wide(b0))
+    let (t2_lo, t2_hi) = fe25519_add128(t2_lo, t2_hi, a3.mul_wide(b4_19))
+    let (t2_lo, t2_hi) = fe25519_add128(t2_lo, t2_hi, a4.mul_wide(b3_19))
+
+    // t3 = a0*b3 + a1*b2 + a2*b1 + a3*b0 + 19*(a4*b4)
+    let w3 = a0.mul_wide(b3)
+    let (t3_lo, t3_hi) = fe25519_add128(w3.lo, w3.hi, a1.mul_wide(b2))
+    let (t3_lo, t3_hi) = fe25519_add128(t3_lo, t3_hi, a2.mul_wide(b1))
+    let (t3_lo, t3_hi) = fe25519_add128(t3_lo, t3_hi, a3.mul_wide(b0))
+    let (t3_lo, t3_hi) = fe25519_add128(t3_lo, t3_hi, a4.mul_wide(b4_19))
+
+    // t4 = a0*b4 + a1*b3 + a2*b2 + a3*b1 + a4*b0
+    let w4 = a0.mul_wide(b4)
+    let (t4_lo, t4_hi) = fe25519_add128(w4.lo, w4.hi, a1.mul_wide(b3))
+    let (t4_lo, t4_hi) = fe25519_add128(t4_lo, t4_hi, a2.mul_wide(b2))
+    let (t4_lo, t4_hi) = fe25519_add128(t4_lo, t4_hi, a3.mul_wide(b1))
+    let (t4_lo, t4_hi) = fe25519_add128(t4_lo, t4_hi, a4.mul_wide(b0))
+
+    // Carry propagation across 5x51-bit limbs.
+    let r0 = t0_lo & FE25519_MASK51
+    let c0 = (t0_lo >> 51u64) | (t0_hi << 13u64)
+
+    let (t1_lo, t1_hi) = fe25519_add128_u64(t1_lo, t1_hi, c0)
+    let r1 = t1_lo & FE25519_MASK51
+    let c1 = (t1_lo >> 51u64) | (t1_hi << 13u64)
+
+    let (t2_lo, t2_hi) = fe25519_add128_u64(t2_lo, t2_hi, c1)
+    let r2 = t2_lo & FE25519_MASK51
+    let c2 = (t2_lo >> 51u64) | (t2_hi << 13u64)
+
+    let (t3_lo, t3_hi) = fe25519_add128_u64(t3_lo, t3_hi, c2)
+    let r3 = t3_lo & FE25519_MASK51
+    let c3 = (t3_lo >> 51u64) | (t3_hi << 13u64)
+
+    let (t4_lo, t4_hi) = fe25519_add128_u64(t4_lo, t4_hi, c3)
+    let r4 = t4_lo & FE25519_MASK51
+    let c4 = (t4_lo >> 51u64) | (t4_hi << 13u64)
+
+    r0 += c4 * 19u64
+    let c0_2 = r0 >> 51u64
+    r0 &= FE25519_MASK51
+    r1 += c0_2
+    let c1_2 = r1 >> 51u64
+    r1 &= FE25519_MASK51
+    r2 += c1_2
+
+    Fe25519 { limbs: [r0, r1, r2, r3, r4] }
+}
+
+@overflow(wrap)
+pub fn Fe25519.mul_small(a: Fe25519, s: u64) -> Fe25519 {
+    let w0 = a.limbs[0].mul_wide(s)
+    let r0 = w0.lo & FE25519_MASK51
+    let c0 = (w0.lo >> 51u64) | (w0.hi << 13u64)
+
+    let w1 = a.limbs[1].mul_wide(s)
+    let (t1_lo, t1_hi) = fe25519_add128_u64(w1.lo, w1.hi, c0)
+    let r1 = t1_lo & FE25519_MASK51
+    let c1 = (t1_lo >> 51u64) | (t1_hi << 13u64)
+
+    let w2 = a.limbs[2].mul_wide(s)
+    let (t2_lo, t2_hi) = fe25519_add128_u64(w2.lo, w2.hi, c1)
+    let r2 = t2_lo & FE25519_MASK51
+    let c2 = (t2_lo >> 51u64) | (t2_hi << 13u64)
+
+    let w3 = a.limbs[3].mul_wide(s)
+    let (t3_lo, t3_hi) = fe25519_add128_u64(w3.lo, w3.hi, c2)
+    let r3 = t3_lo & FE25519_MASK51
+    let c3 = (t3_lo >> 51u64) | (t3_hi << 13u64)
+
+    let w4 = a.limbs[4].mul_wide(s)
+    let (t4_lo, t4_hi) = fe25519_add128_u64(w4.lo, w4.hi, c3)
+    let r4 = t4_lo & FE25519_MASK51
+    let c4 = (t4_lo >> 51u64) | (t4_hi << 13u64)
+
+    fe25519_weak_reduce(r0 + c4 * 19u64, r1, r2, r3, r4)
+}
+
+@inline
+@overflow(wrap)
+pub fn Fe25519.sq(a: Fe25519) -> Fe25519 {
+    let a0 = a.limbs[0]
+    let a1 = a.limbs[1]
+    let a2 = a.limbs[2]
+    let a3 = a.limbs[3]
+    let a4 = a.limbs[4]
+
+    let a0_2 = a0 * 2u64
+    let a1_2 = a1 * 2u64
+    let a1_38 = a1 * 38u64
+    let a2_38 = a2 * 38u64
+    let a3_19 = a3 * 19u64
+    let a3_38 = a3 * 38u64
+    let a4_19 = a4 * 19u64
+
+    // t0 = a0^2 + 38*(a1*a4 + a2*a3)
+    let w0 = a0.mul_wide(a0)
+    let (t0_lo, t0_hi) = fe25519_add128(w0.lo, w0.hi, a1_38.mul_wide(a4))
+    let (t0_lo, t0_hi) = fe25519_add128(t0_lo, t0_hi, a2_38.mul_wide(a3))
+
+    // t1 = 2*a0*a1 + 38*a2*a4 + 19*a3^2
+    let w1 = a0_2.mul_wide(a1)
+    let (t1_lo, t1_hi) = fe25519_add128(w1.lo, w1.hi, a2_38.mul_wide(a4))
+    let (t1_lo, t1_hi) = fe25519_add128(t1_lo, t1_hi, a3_19.mul_wide(a3))
+
+    // t2 = 2*a0*a2 + a1^2 + 38*a3*a4
+    let w2 = a0_2.mul_wide(a2)
+    let (t2_lo, t2_hi) = fe25519_add128(w2.lo, w2.hi, a1.mul_wide(a1))
+    let (t2_lo, t2_hi) = fe25519_add128(t2_lo, t2_hi, a3_38.mul_wide(a4))
+
+    // t3 = 2*a0*a3 + 2*a1*a2 + 19*a4^2
+    let w3 = a0_2.mul_wide(a3)
+    let (t3_lo, t3_hi) = fe25519_add128(w3.lo, w3.hi, a1_2.mul_wide(a2))
+    let (t3_lo, t3_hi) = fe25519_add128(t3_lo, t3_hi, a4_19.mul_wide(a4))
+
+    // t4 = 2*a0*a4 + 2*a1*a3 + a2^2
+    let w4 = a0_2.mul_wide(a4)
+    let (t4_lo, t4_hi) = fe25519_add128(w4.lo, w4.hi, a1_2.mul_wide(a3))
+    let (t4_lo, t4_hi) = fe25519_add128(t4_lo, t4_hi, a2.mul_wide(a2))
+
+    let r0 = t0_lo & FE25519_MASK51
+    let c0 = (t0_lo >> 51u64) | (t0_hi << 13u64)
+
+    let (t1_lo, t1_hi) = fe25519_add128_u64(t1_lo, t1_hi, c0)
+    let r1 = t1_lo & FE25519_MASK51
+    let c1 = (t1_lo >> 51u64) | (t1_hi << 13u64)
+
+    let (t2_lo, t2_hi) = fe25519_add128_u64(t2_lo, t2_hi, c1)
+    let r2 = t2_lo & FE25519_MASK51
+    let c2 = (t2_lo >> 51u64) | (t2_hi << 13u64)
+
+    let (t3_lo, t3_hi) = fe25519_add128_u64(t3_lo, t3_hi, c2)
+    let r3 = t3_lo & FE25519_MASK51
+    let c3 = (t3_lo >> 51u64) | (t3_hi << 13u64)
+
+    let (t4_lo, t4_hi) = fe25519_add128_u64(t4_lo, t4_hi, c3)
+    let r4 = t4_lo & FE25519_MASK51
+    let c4 = (t4_lo >> 51u64) | (t4_hi << 13u64)
+
+    r0 += c4 * 19u64
+    let c0_2 = r0 >> 51u64
+    r0 &= FE25519_MASK51
+    r1 += c0_2
+    let c1_2 = r1 >> 51u64
+    r1 &= FE25519_MASK51
+    r2 += c1_2
+
+    Fe25519 { limbs: [r0, r1, r2, r3, r4] }
+}
+
+@inline
+priv fn fe25519_sq_n(a: Fe25519, n: u64) -> Fe25519 {
+    let r = a
+    for _ in 0..n {
+        r = r.sq()
+    }
+    r
+}
+
+/// Constant-time `a^((p - 5) / 8) = a^(2^252 - 3) mod p`.
+pub fn Fe25519.pow22523(z: Fe25519) -> Fe25519 {
+    let t0 = z.sq()
+    let t1 = fe25519_sq_n(t0, 2u64)
+    t1 = z.mul(t1)
+    t0 = t0.mul(t1)
+    t0 = t0.sq()
+    t0 = t1.mul(t0)
+    t1 = fe25519_sq_n(t0, 5u64)
+    t0 = t1.mul(t0)
+    t1 = fe25519_sq_n(t0, 10u64)
+    t1 = t1.mul(t0)
+    let t2 = fe25519_sq_n(t1, 20u64)
+    t1 = t2.mul(t1)
+    t1 = fe25519_sq_n(t1, 10u64)
+    t0 = t1.mul(t0)
+    t1 = fe25519_sq_n(t0, 50u64)
+    t1 = t1.mul(t0)
+    t2 = fe25519_sq_n(t1, 100u64)
+    t1 = t2.mul(t1)
+    t1 = fe25519_sq_n(t1, 50u64)
+    t0 = t1.mul(t0)
+    t0 = fe25519_sq_n(t0, 2u64)
+    t0.mul(z)
+}
+
+/// Constant-time Fermat inversion `a^(p - 2) = a^(2^255 - 21) mod p` (returns `0` when `a == 0`).
+pub fn Fe25519.inv(z: Fe25519) -> Fe25519 {
+    let p252_3 = z.pow22523()
+    let p255_24 = fe25519_sq_n(p252_3, 3u64)
+    let z2 = z.sq()
+    let z3 = z2.mul(z)
+    p255_24.mul(z3)
+}
+
+/// Returns `1` iff `a` and `b` represent the same element modulo `p`.
+@inline
+pub fn Fe25519.ct_eq_bit(a: Fe25519, b: Fe25519) -> u64 {
+    let ba = a.to_bytes()
+    let bb = b.to_bytes()
+    let d0 = std.bytes.load_u64_le(ba, 0u64) ^ std.bytes.load_u64_le(bb, 0u64)
+    let d1 = std.bytes.load_u64_le(ba, 8u64) ^ std.bytes.load_u64_le(bb, 8u64)
+    let d2 = std.bytes.load_u64_le(ba, 16u64) ^ std.bytes.load_u64_le(bb, 16u64)
+    let d3 = std.bytes.load_u64_le(ba, 24u64) ^ std.bytes.load_u64_le(bb, 24u64)
+    signet.ct.is_zero_u64((d0 | d1) | (d2 | d3))
+}
+
+@inline
+pub fn Fe25519.ct_eq(a: Fe25519, b: Fe25519) -> bool {
+    a.ct_eq_bit(b) == 1u64
+}
+
+@inline
+pub fn Fe25519.is_zero_bit(a: Fe25519) -> u64 {
+    a.ct_eq_bit(Fe25519.zero())
+}
+
+/// RFC 9496 §4.2 `IS_NEGATIVE`: returns `1` if the canonical encoding of `a` is odd, `0` otherwise.
+@inline
+pub fn Fe25519.is_negative_bit(a: Fe25519) -> u64 {
+    let b = a.to_bytes()
+    (b[0] & 1u8).to_u64()
+}
+
+@inline
+pub fn Fe25519.select(bit: u64, if_one: Fe25519, if_zero: Fe25519) -> Fe25519 {
+    let out = if_zero
+    signet.ct.cmov_u64_slice(bit, mut out.limbs, if_one.limbs)
+    out
+}
+
+@inline
+pub fn Fe25519.cmov(mut dst: Fe25519, bit: u64, src: Fe25519) {
+    signet.ct.cmov_u64_slice(bit, mut dst.limbs, src.limbs)
+}
+
+@inline
+pub fn Fe25519.cswap(bit: u64, mut a: Fe25519, mut b: Fe25519) {
+    signet.ct.cswap_u64_slice(bit, mut a.limbs, mut b.limbs)
+}
+
+/// RFC 9496 §4.2 `CT_ABS`: returns `-a` if `a` is negative (odd canonical integer), else `a`.
+@inline
+pub fn Fe25519.abs(a: Fe25519) -> Fe25519 {
+    Fe25519.select(a.is_negative_bit(), a.neg(), a)
+}
+
+/// RFC 8032 §5.1.3 & RFC 9496 §4.2 `SQRT_RATIO_M1(u, v) -> (was_square, r)`:
+/// - `(1, +sqrt(u / v))` when `u / v` is square (`u == 0` returns `(1, 0)`)
+/// - `(0, 0)` when `v == 0` and `u != 0`
+/// - `(0, +sqrt(SQRT_M1 * u / v))` when `u, v != 0` and `u / v` is non-square.
+pub fn Fe25519.sqrt_ratio_m1(u: Fe25519, v: Fe25519) -> (u64, Fe25519) {
+    let v2 = v.sq()
+    let v3 = v2.mul(v)
+    let v6 = v3.sq()
+    let v7 = v6.mul(v)
+    let uv3 = u.mul(v3)
+    let uv7 = u.mul(v7)
+
+    let r = uv3.mul(uv7.pow22523())
+    let check = v.mul(r.sq())
+
+    let neg_u = u.neg()
+    let sqrt_m1 = Fe25519.sqrt_m1()
+    let neg_u_i = neg_u.mul(sqrt_m1)
+
+    let correct_sign = check.ct_eq_bit(u)
+    let flipped_sign = check.ct_eq_bit(neg_u)
+    let flipped_sign_i = check.ct_eq_bit(neg_u_i)
+
+    let r_prime = r.mul(sqrt_m1)
+    r = Fe25519.select(flipped_sign | flipped_sign_i, r_prime, r)
+    r = r.abs()
+
+    let was_square = correct_sign | flipped_sign
+    (was_square, r)
+}
+
+/// RFC 7748 §5 raw X25519 Montgomery ladder (clamps `scalar`, masks bit 255 of `u_coord`).
+@overflow(wrap)
+pub fn x25519_scalarmult_raw(scalar: [u8; 32], u_coord: [u8; 32]) -> [u8; 32] {
+    let k = scalar
+    k[0] &= 248u8
+    k[31] &= 127u8
+    k[31] |= 64u8
+
+    let x1 = Fe25519.from_bytes_masked(u_coord)
+    let x2 = Fe25519.one()
+    let z2 = Fe25519.zero()
+    let x3 = x1
+    let z3 = Fe25519.one()
+    let swap = 0u64
+    let a = Fe25519.zero()
+    let aa = Fe25519.zero()
+    let b = Fe25519.zero()
+    let bb = Fe25519.zero()
+    let e = Fe25519.zero()
+    let c = Fe25519.zero()
+    let d = Fe25519.zero()
+    let da = Fe25519.zero()
+    let cb = Fe25519.zero()
+
+    for step in 0..255u64 {
+        let t = 254u64 - step
+        let k_t = ((k[t >> 3u64].to_u64()) >> (t & 7u64)) & 1u64
+        swap ^= k_t
+        Fe25519.cswap(swap, mut x2, mut x3)
+        Fe25519.cswap(swap, mut z2, mut z3)
+        swap = k_t
+
+        a = x2.add(z2)
+        aa = a.sq()
+        b = x2.sub(z2)
+        bb = b.sq()
+        e = aa.sub(bb)
+        c = x3.add(z3)
+        d = x3.sub(z3)
+        da = d.mul(a)
+        cb = c.mul(b)
+        x3 = da.add(cb).sq()
+        z3 = x1.mul(da.sub(cb).sq())
+        x2 = aa.mul(bb)
+        z2 = e.mul(aa.add(e.mul_small(X25519_A24)))
+    }
+
+    Fe25519.cswap(swap, mut x2, mut x3)
+    Fe25519.cswap(swap, mut z2, mut z3)
+
+    let z2_inv = z2.inv()
+    let res_fe = x2.mul(z2_inv)
+    let out = res_fe.to_bytes()
+
+    signet.wipe(mut k)
+    a.wipe(); aa.wipe(); b.wipe(); bb.wipe(); e.wipe()
+    c.wipe(); d.wipe(); da.wipe(); cb.wipe()
+    x1.wipe()
+    x2.wipe()
+    z2.wipe()
+    x3.wipe()
+    z3.wipe()
+    z2_inv.wipe()
+    res_fe.wipe()
+
+    out
+}
+
+/// Derives an X25519 public key from a 32-byte secret key using the Curve25519 basepoint `u = 9`
+/// via the birational equivalence `u = (1 + y) / (1 - y) = (Z + Y) / (Z - Y)` on `[clamped]B`.
+pub fn x25519_public_key(secret: [u8; 32]) -> [u8; 32] {
+    let k = secret
+    k[0] &= 248u8
+    k[31] &= 127u8
+    k[31] |= 64u8
+
+    let pt = ed25519_scalarmult_base_ct(k)
+    signet.wipe(mut k)
+    let (_, y, z, _) = ed25519_point_coords(pt)
+    ed25519_point_wipe(mut pt)
+
+    let num = z.add(y)
+    let den = z.sub(y)
+    y.wipe()
+    z.wipe()
+
+    let den_inv = den.inv()
+    den.wipe()
+    let u = num.mul(den_inv)
+    num.wipe()
+    den_inv.wipe()
+
+    let out = u.to_bytes()
+    u.wipe()
+    out
+}
+
+/// Computes an X25519 Diffie-Hellman shared secret and rejects all-zero output (small-order points)
+/// in constant time per RFC 7748 §6.1.
+pub fn x25519(secret: [u8; 32], peer_public: [u8; 32]) -> [u8; 32] fails { signet.Error } {
+    let shared = x25519_scalarmult_raw(secret, peer_public)
+    if signet.ct.is_zero_bytes(shared) {
+        signet.wipe(mut shared)
+        fail signet.Error.InvalidKey
+    }
+    shared
+}

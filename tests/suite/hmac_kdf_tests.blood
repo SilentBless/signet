@@ -1,0 +1,259 @@
+namespace suite.hmac_kdf
+
+priv fn hmac_bytes(hex: [u8]) -> Vec<u8> fails { signet.Error } { signet.encoding.hex_decode_alloc(hex)? }
+priv fn hmac_equal(actual: [u8], expected_hex: [u8]) -> () fails { signet.Error } {
+    let expected = hmac_bytes(expected_hex)?
+    assert actual.eq(expected.view_of())
+}
+
+test "RFC 4231 HMAC case 1" {
+    let key = hmac_bytes(b"0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b")?
+    let msg = hmac_bytes(b"4869205468657265")?
+    hmac_equal(signet.mac.hmac_sha256(key, msg).as_bytes(), b"b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7")?
+    hmac_equal(signet.mac.hmac_sha384(key, msg).as_bytes(), b"afd03944d84895626b0825f4ab46907f15f9dadbe4101ec682aa034c7cebc59cfaea9ea9076ede7f4af152e8b2fa9cb6")?
+    hmac_equal(signet.mac.hmac_sha512(key, msg).as_bytes(), b"87aa7cdea5ef619d4ff0b4241a1d6cb02379f4e2ce4ec2787ad0b30545e17cdedaa833b7d6b8a702038b274eaea3f4e4be9d914eeb61f1702e696c203a126854")?
+}
+
+test "RFC 4231 HMAC case 2" {
+    let key = hmac_bytes(b"4a656665")?
+    let msg = hmac_bytes(b"7768617420646f2079612077616e7420666f72206e6f7468696e673f")?
+    hmac_equal(signet.mac.hmac_sha256(key, msg).as_bytes(), b"5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843")?
+    hmac_equal(signet.mac.hmac_sha384(key, msg).as_bytes(), b"af45d2e376484031617f78d2b58a6b1b9c7ef464f5a01b47e42ec3736322445e8e2240ca5e69e2c78b3239ecfab21649")?
+    hmac_equal(signet.mac.hmac_sha512(key, msg).as_bytes(), b"164b7a7bfcf819e2e395fbe73b56e0a387bd64222e831fd610270cd7ea2505549758bf75c05a994a6d034f65f8f0e6fdcaeab1a34d4a6b4b636e070a38bce737")?
+}
+
+test "RFC 4231 HMAC case 3" {
+    let key = hmac_bytes(b"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")?
+    let msg = hmac_bytes(b"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd")?
+    hmac_equal(signet.mac.hmac_sha256(key, msg).as_bytes(), b"773ea91e36800e46854db8ebd09181a72959098b3ef8c122d9635514ced565fe")?
+    hmac_equal(signet.mac.hmac_sha384(key, msg).as_bytes(), b"88062608d3e6ad8a0aa2ace014c8a86f0aa635d947ac9febe83ef4e55966144b2a5ab39dc13814b94e3ab6e101a34f27")?
+    hmac_equal(signet.mac.hmac_sha512(key, msg).as_bytes(), b"fa73b0089d56a284efb0f0756c890be9b1b5dbdd8ee81a3655f83e33b2279d39bf3e848279a722c806b485a47e67c807b946a337bee8942674278859e13292fb")?
+}
+
+test "RFC 4231 HMAC case 4" {
+    let key = hmac_bytes(b"0102030405060708090a0b0c0d0e0f10111213141516171819")?
+    let msg = hmac_bytes(b"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd")?
+    hmac_equal(signet.mac.hmac_sha256(key, msg).as_bytes(), b"82558a389a443c0ea4cc819899f2083a85f0faa3e578f8077a2e3ff46729665b")?
+    hmac_equal(signet.mac.hmac_sha384(key, msg).as_bytes(), b"3e8a69b7783c25851933ab6290af6ca77a9981480850009cc5577c6e1f573b4e6801dd23c4a7d679ccf8a386c674cffb")?
+    hmac_equal(signet.mac.hmac_sha512(key, msg).as_bytes(), b"b0ba465637458c6990e5a8c5f61d4af7e576d97ff94b872de76f8050361ee3dba91ca5c11aa25eb4d679275cc5788063a5f19741120c4f2de2adebeb10a298dd")?
+}
+
+test "RFC 4231 HMAC case 5" {
+    let key = hmac_bytes(b"0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c")?
+    let msg = hmac_bytes(b"546573742057697468205472756e636174696f6e")?
+    hmac_equal(signet.mac.hmac_sha256(key, msg).as_bytes(), b"a3b6167473100ee06e0c796c2955552bfa6f7c0a6a8aef8b93f860aab0cd20c5")?
+    hmac_equal(signet.mac.hmac_sha384(key, msg).as_bytes(), b"3abf34c3503b2a23a46efc619baef897f4c8e42c934ce55ccbae9740fcbc1af4ca62269e2a37cd88ba926341efe4aeea")?
+    hmac_equal(signet.mac.hmac_sha512(key, msg).as_bytes(), b"415fad6271580a531d4179bc891d87a650188707922a4fbb36663a1eb16da008711c5b50ddd0fc235084eb9d3364a1454fb2ef67cd1d29fe6773068ea266e96b")?
+}
+
+test "RFC 4231 HMAC case 6" {
+    let key = hmac_bytes(b"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")?
+    let msg = hmac_bytes(b"54657374205573696e67204c6172676572205468616e20426c6f636b2d53697a65204b6579202d2048617368204b6579204669727374")?
+    hmac_equal(signet.mac.hmac_sha256(key, msg).as_bytes(), b"60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54")?
+    hmac_equal(signet.mac.hmac_sha384(key, msg).as_bytes(), b"4ece084485813e9088d2c63a041bc5b44f9ef1012a2b588f3cd11f05033ac4c60c2ef6ab4030fe8296248df163f44952")?
+    hmac_equal(signet.mac.hmac_sha512(key, msg).as_bytes(), b"80b24263c7c1a3ebb71493c1dd7be8b49b46d1f41b4aeec1121b013783f8f3526b56d037e05f2598bd0fd2215d6a1e5295e64f73f63f0aec8b915a985d786598")?
+}
+
+test "RFC 4231 HMAC case 7" {
+    let key = hmac_bytes(b"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")?
+    let msg = hmac_bytes(b"5468697320697320612074657374207573696e672061206c6172676572207468616e20626c6f636b2d73697a65206b657920616e642061206c6172676572207468616e20626c6f636b2d73697a6520646174612e20546865206b6579206e6565647320746f20626520686173686564206265666f7265206265696e6720757365642062792074686520484d414320616c676f726974686d2e")?
+    hmac_equal(signet.mac.hmac_sha256(key, msg).as_bytes(), b"9b09ffa71b942fcb27635fbcd5b0e944bfdc63644f0713938a7f51535c3a35e2")?
+    hmac_equal(signet.mac.hmac_sha384(key, msg).as_bytes(), b"6617178e941f020d351e2f254e8fd32c602420feb0b8fb9adccebb82461e99c5a678cc31e799176d3860e6110c46523e")?
+    hmac_equal(signet.mac.hmac_sha512(key, msg).as_bytes(), b"e37b6a775dc87dbaa4dfa9f96e5e3ffddebd71f8867289865df5a32d20cdc944b6022cac3c4982b10d5eeb55c3e4de15134676fb6de0446065c97440fa8c6a58")?
+}
+
+test "HMAC sha3_256" {
+    let key = hmac_bytes(b"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f")?
+    hmac_equal(signet.mac.hmac_sha3_256(key, b"abc").as_bytes(), b"632f618ac17ba24355d9ee1fd187cf75bb5b68e6948804bf6674bf5ee7f1c345")?
+}
+
+test "HMAC sha3_512" {
+    let key = hmac_bytes(b"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f")?
+    hmac_equal(signet.mac.hmac_sha3_512(key, b"abc").as_bytes(), b"833b31e777d6b33d7523a579cc3beb276fd6525754c4c54b2d5a347d362407917a3c626e7edb8e493b42c8e5a696d5e66ba7ad2000eb6cff76cb1ec030130e81")?
+}
+
+test "HMAC sha512_256" {
+    let key = hmac_bytes(b"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f")?
+    hmac_equal(signet.mac.hmac_sha512_256(key, b"abc").as_bytes(), b"8f57da33849c2a22cd2c5949c27bd17282cccd470ca200da8a43e7efb49d1a84")?
+}
+
+test "KMAC128 fixed 0" {
+    let key = hmac_bytes(b"404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f")?
+    let msg = [0u8, 1u8, 2u8, 3u8]
+    let out = [0u8; 32]
+    signet.mac.kmac128(key, b"", msg, mut out)
+    hmac_equal(out, b"e5780b0d3ea6f7d3a429c5706aa43a00fadbd7d49628839e3187243f456ee14e")?
+}
+
+test "KMAC128 XOF 0" {
+    let key = hmac_bytes(b"404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f")?
+    let msg = [0u8, 1u8, 2u8, 3u8]
+    let out = [0u8; 32]
+    signet.mac.kmac128_xof(key, b"", msg, mut out)
+    hmac_equal(out, b"cd83740bbd92ccc8cf032b1481a0f4460e7ca9dd12b08a0c4031178bacd6ec35")?
+}
+
+test "KMAC128 fixed 21" {
+    let key = hmac_bytes(b"404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f")?
+    let msg = [0u8, 1u8, 2u8, 3u8]
+    let out = [0u8; 32]
+    signet.mac.kmac128(key, b"My Tagged Application", msg, mut out)
+    hmac_equal(out, b"3b1fba963cd8b0b59e8c1a6d71888b7143651af8ba0a7070c0979e2811324aa5")?
+}
+
+test "KMAC128 XOF 21" {
+    let key = hmac_bytes(b"404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f")?
+    let msg = [0u8, 1u8, 2u8, 3u8]
+    let out = [0u8; 32]
+    signet.mac.kmac128_xof(key, b"My Tagged Application", msg, mut out)
+    hmac_equal(out, b"31a44527b4ed9f5c6101d11de6d26f0620aa5c341def41299657fe9df1a3b16c")?
+}
+
+test "KMAC256 fixed 21" {
+    let key = hmac_bytes(b"404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f")?
+    let msg = [0u8, 1u8, 2u8, 3u8]
+    let out = [0u8; 64]
+    signet.mac.kmac256(key, b"My Tagged Application", msg, mut out)
+    hmac_equal(out, b"20c570c31346f703c9ac36c61c03cb64c3970d0cfc787e9b79599d273a68d2f7f69d4cc3de9d104a351689f27cf6f5951f0103f33f4f24871024d9c27773a8dd")?
+}
+
+test "KMAC256 XOF 21" {
+    let key = hmac_bytes(b"404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f")?
+    let msg = [0u8, 1u8, 2u8, 3u8]
+    let out = [0u8; 64]
+    signet.mac.kmac256_xof(key, b"My Tagged Application", msg, mut out)
+    hmac_equal(out, b"1755133f1534752aad0748f2c706fb5c784512cab835cd15676b16c0c6647fa96faa7af634a0bf8ff6df39374fa00fad9a39e322a7c92065a64eb1fb0801eb2b")?
+}
+
+test "RFC 5869 SHA256 case 1" {
+    let ikm = hmac_bytes(b"0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b")?
+    let salt = hmac_bytes(b"000102030405060708090a0b0c")?
+    let info = hmac_bytes(b"f0f1f2f3f4f5f6f7f8f9")?
+    let prk = signet.kdf.hkdf_extract_sha256(salt, ikm)
+    hmac_equal(prk, b"077709362c2e32df0ddc3f0dc47bba6390b6c73bb50f9c3122ec844ad7c2b3e5")?
+    let okm = [0u8; 42]
+    signet.kdf.hkdf_expand_sha256(prk, info, mut okm)?
+    hmac_equal(okm, b"3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865")?
+}
+
+test "RFC 5869 SHA256 case 2" {
+    let ikm = hmac_bytes(b"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f")?
+    let salt = hmac_bytes(b"606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeaf")?
+    let info = hmac_bytes(b"b0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff")?
+    let prk = signet.kdf.hkdf_extract_sha256(salt, ikm)
+    hmac_equal(prk, b"06a6b88c5853361a06104c9ceb35b45cef760014904671014a193f40c15fc244")?
+    let okm = [0u8; 82]
+    signet.kdf.hkdf_expand_sha256(prk, info, mut okm)?
+    hmac_equal(okm, b"b11e398dc80327a1c8e7f78c596a49344f012eda2d4efad8a050cc4c19afa97c59045a99cac7827271cb41c65e590e09da3275600c2f09b8367793a9aca3db71cc30c58179ec3e87c14c01d5c1f3434f1d87")?
+}
+
+test "RFC 5869 SHA256 case 3" {
+    let ikm = hmac_bytes(b"0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b")?
+    let salt = hmac_bytes(b"")?
+    let info = hmac_bytes(b"")?
+    let prk = signet.kdf.hkdf_extract_sha256(salt, ikm)
+    hmac_equal(prk, b"19ef24a32c717b167f33a91d6f648bdf96596776afdb6377ac434c1c293ccb04")?
+    let okm = [0u8; 42]
+    signet.kdf.hkdf_expand_sha256(prk, info, mut okm)?
+    hmac_equal(okm, b"8da4e775a563c18f715f802a063c5a31b8a11f5c5ee1879ec3454e5f3c738d2d9d201395faa4b61a96c8")?
+}
+
+test "HKDF sha384" {
+    let ikm = hmac_bytes(b"0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b")?
+    let salt = hmac_bytes(b"000102030405060708090a0b0c")?
+    let info = hmac_bytes(b"f0f1f2f3f4f5f6f7f8f9")?
+    let okm = [0u8; 42]
+    signet.kdf.hkdf_sha384(salt, ikm, info, mut okm)?
+    hmac_equal(okm, b"9b5097a86038b805309076a44b3a9f38063e25b516dcbf369f394cfab43685f748b6457763e4f0204fc5")?
+}
+
+test "HKDF sha512" {
+    let ikm = hmac_bytes(b"0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b")?
+    let salt = hmac_bytes(b"000102030405060708090a0b0c")?
+    let info = hmac_bytes(b"f0f1f2f3f4f5f6f7f8f9")?
+    let okm = [0u8; 42]
+    signet.kdf.hkdf_sha512(salt, ikm, info, mut okm)?
+    hmac_equal(okm, b"832390086cda71fb47625bb5ceb168e4c8e26a1a16ed34d9fc7fe92c1481579338da362cb8d9f925d7cb")?
+}
+
+test "HKDF and PBKDF2 reject invalid parameters" {
+    let short = [0u8; 31]
+    let out = [0u8; 8161]
+    let key = [0u8; 32]
+    assert (try signet.kdf.hkdf_expand_sha256(short, b"", mut out)) is .Err(.InvalidKey)
+    assert (try signet.kdf.hkdf_expand_sha256(key, b"", mut out)) is .Err(.LimitExceeded)
+    assert (try signet.kdf.pbkdf2_hmac_sha256(b"p", b"s", 0u32, mut out)) is .Err(.InvalidLength)
+    let empty = [0u8; 1]
+    assert (try signet.kdf.pbkdf2_hmac_sha256(b"p", b"s", 1u32, mut empty[0..0])) is .Err(.InvalidLength)
+}
+
+test "PBKDF2 sha256 iterations 1" {
+    let out = [0u8; 64]
+    signet.kdf.pbkdf2_hmac_sha256(b"passwd", b"salt", 1u32, mut out)?
+    hmac_equal(out, b"55ac046e56e3089fec1691c22544b605f94185216dde0465e68b9d57c20dacbc49ca9cccf179b645991664b39d77ef317c71b845b1e30bd509112041d3a19783")?
+}
+
+test "PBKDF2 sha256 iterations 80000" {
+    let out = [0u8; 64]
+    signet.kdf.pbkdf2_hmac_sha256(b"Password", b"NaCl", 80000u32, mut out)?
+    hmac_equal(out, b"4ddcd8f60b98be21830cee5ef22701f9641a4418d04c0414aeff08876b34ab56a1d425a1225833549adb841b51c9b3176a272bdebba1d078478f62b397f33c8d")?
+}
+
+test "PBKDF2 sha384 iterations 2" {
+    let out = [0u8; 64]
+    signet.kdf.pbkdf2_hmac_sha384(b"Password", b"NaCl", 2u32, mut out)?
+    hmac_equal(out, b"eba353c55d5eb785911a612bd2ea1a2a5f116c83cd9617d01d88a6d8ea5fb4eca95465906bf360ca953ff71d0bde4951a662f99998a685a3528ab3824358030d")?
+}
+
+test "PBKDF2 sha512 iterations 2" {
+    let out = [0u8; 64]
+    signet.kdf.pbkdf2_hmac_sha512(b"Password", b"NaCl", 2u32, mut out)?
+    hmac_equal(out, b"bdecc874cc6c0255ae1267a4d5abede1f75e358350d427ce3c5f712c6c183cad56ecba5de20f6354f27e01dd6beabaaa1ffd44624d34f4367449e838aa7ad97b")?
+}
+
+test "RFC 7914 scrypt N 16" {
+    let out = [0u8; 64]
+    signet.kdf.scrypt(b"", b"", 4u32, 1u32, 1u32, mut out)?
+    hmac_equal(out, b"77d6576238657b203b19ca42c18a0497f16b4844e3074ae8dfdffa3fede21442fcd0069ded0948f8326a753a0fc81f17e8d3e0fb2e0d3628cf35e20c38d18906")?
+}
+
+test "RFC 7914 scrypt N 1024" {
+    let out = [0u8; 64]
+    signet.kdf.scrypt(b"password", b"NaCl", 10u32, 8u32, 16u32, mut out)?
+    hmac_equal(out, b"fdbabe1c9d3472007856e7190d01e9fe7c6ad7cbc8237830e77376634b3731622eaf30d92e22a3886ff109279d9830dac727afb94a83ee6d8360cbdfa2cc0640")?
+}
+
+test "NIST SHA3 HMAC samples" {
+    let key256 = hmac_bytes(b"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f")?
+    let key512 = hmac_bytes(b"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f")?
+    let msg = b"Sample message for keylen<blocklen"
+    hmac_equal(signet.mac.hmac_sha3_256(key256, msg).as_bytes(), b"4fe8e202c4f058e8dddc23d8c34e467343e23555e24fc2f025d598f558f67205")?
+    hmac_equal(signet.mac.hmac_sha3_512(key512, msg).as_bytes(), b"4efd629d6c71bf86162658f29943b1c308ce27cdfa6db0d9c3ce81763f9cbce5f7ebe9868031db1a8f8eb7b6b95e5c5e3f657a8996c86a2f6527e307f0213196")?
+}
+
+test "HMAC streaming and verification" {
+    let h = signet.mac.HmacSha256.new(b"Jefe")
+    h.update(b"what do ya ")
+    h.update(b"want for nothing?")
+    let tag = h.finalize()
+    hmac_equal(tag.as_bytes(), b"5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843")?
+    signet.mac.hmac_sha256_verify(b"Jefe", b"what do ya want for nothing?", tag.as_bytes())?
+    assert (try signet.mac.hmac_sha256_verify(b"wrong", b"what do ya want for nothing?", tag.as_bytes())) is .Err(.AuthFailed)
+    h.wipe()
+}
+
+test "HKDF maximum output" {
+    let key = [0u8; 32]
+    let out = [0u8; 8160]
+    signet.kdf.hkdf_expand_sha256(key, b"", mut out)?
+    hmac_equal(out[8128..8160], b"3c287350dabafe634c61806286d6d2f05fa8278b488140de264dfdae4240739a")?
+}
+
+test "scrypt rejects invalid parameters" {
+    let out = [0u8; 32]
+    assert (try signet.kdf.scrypt(b"", b"", 0u32, 1u32, 1u32, mut out)) is .Err(.InvalidLength)
+    assert (try signet.kdf.scrypt(b"", b"", 23u32, 1u32, 1u32, mut out)) is .Err(.InvalidLength)
+    assert (try signet.kdf.scrypt(b"", b"", 1u32, 0u32, 1u32, mut out)) is .Err(.InvalidLength)
+    assert (try signet.kdf.scrypt(b"", b"", 1u32, 1u32, 0u32, mut out)) is .Err(.InvalidLength)
+    assert (try signet.kdf.scrypt(b"", b"", 1u32, 0xffffffffu32, 0xffffffffu32, mut out)) is .Err(.LimitExceeded)
+}

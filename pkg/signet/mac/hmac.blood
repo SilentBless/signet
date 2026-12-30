@@ -1,0 +1,236 @@
+namespace signet.mac
+
+pub struct HmacSha256 { priv inner: signet.hash.Sha256, priv outer: signet.hash.Sha256 }
+pub fn HmacSha256.new(key: [u8]) -> HmacSha256 {
+    let block = [0u8; 64]
+    if key.len() > 64u64 {
+        let digest = signet.hash.sha256(key)
+        for i in 0..32u64 { block[i] = digest[i] }
+        signet.wipe(mut digest)
+    } else { for i in 0..key.len() { block[i] = key[i] } }
+    for i in 0..64u64 { block[i] = block[i] ^ 0x36u8 }
+    let inner = signet.hash.Sha256.new()
+    inner.update(block)
+    for i in 0..64u64 { block[i] = block[i] ^ 0x6au8 }
+    let outer = signet.hash.Sha256.new()
+    outer.update(block)
+    signet.wipe(mut block)
+    HmacSha256 { inner, outer }
+}
+pub fn HmacSha256.update(mut h: HmacSha256, data: [u8]) { h.inner.update(data) }
+pub fn HmacSha256.finalize(h: HmacSha256) -> signet.Tag32 {
+    let digest = h.inner.finalize()
+    let outer = h.outer.clone()
+    outer.update(digest)
+    let result = outer.finalize()
+    signet.wipe(mut digest)
+    outer.wipe()
+    signet.Tag32.from_bytes(result)
+}
+pub fn HmacSha256.wipe(mut h: HmacSha256) { h.inner.wipe(); h.outer.wipe() }
+pub fn hmac_sha256(key: [u8], data: [u8]) -> signet.Tag32 {
+    let h = HmacSha256.new(key)
+    h.update(data)
+    let tag = h.finalize()
+    h.wipe()
+    tag
+}
+pub fn hmac_sha256_verify(key: [u8], data: [u8], candidate: [u8]) -> () fails { signet.Error } {
+    hmac_sha256(key, data).verify(candidate)?
+}
+
+pub struct HmacSha384 { priv inner: signet.hash.Sha384, priv outer: signet.hash.Sha384 }
+pub fn HmacSha384.new(key: [u8]) -> HmacSha384 {
+    let block = [0u8; 128]
+    if key.len() > 128u64 {
+        let digest = signet.hash.sha384(key)
+        for i in 0..48u64 { block[i] = digest[i] }
+        signet.wipe(mut digest)
+    } else { for i in 0..key.len() { block[i] = key[i] } }
+    for i in 0..128u64 { block[i] = block[i] ^ 0x36u8 }
+    let inner = signet.hash.Sha384.new()
+    inner.update(block)
+    for i in 0..128u64 { block[i] = block[i] ^ 0x6au8 }
+    let outer = signet.hash.Sha384.new()
+    outer.update(block)
+    signet.wipe(mut block)
+    HmacSha384 { inner, outer }
+}
+pub fn HmacSha384.update(mut h: HmacSha384, data: [u8]) { h.inner.update(data) }
+pub fn HmacSha384.finalize(h: HmacSha384) -> signet.Tag48 {
+    let digest = h.inner.finalize()
+    let outer = h.outer.clone()
+    outer.update(digest)
+    let result = outer.finalize()
+    signet.wipe(mut digest)
+    outer.wipe()
+    signet.Tag48.from_bytes(result)
+}
+pub fn HmacSha384.wipe(mut h: HmacSha384) { h.inner.wipe(); h.outer.wipe() }
+pub fn hmac_sha384(key: [u8], data: [u8]) -> signet.Tag48 {
+    let h = HmacSha384.new(key)
+    h.update(data)
+    let tag = h.finalize()
+    h.wipe()
+    tag
+}
+pub fn hmac_sha384_verify(key: [u8], data: [u8], candidate: [u8]) -> () fails { signet.Error } {
+    hmac_sha384(key, data).verify(candidate)?
+}
+
+pub struct HmacSha512 { priv inner: signet.hash.Sha512, priv outer: signet.hash.Sha512 }
+pub fn HmacSha512.new(key: [u8]) -> HmacSha512 {
+    let block = [0u8; 128]
+    if key.len() > 128u64 {
+        let digest = signet.hash.sha512(key)
+        for i in 0..64u64 { block[i] = digest[i] }
+        signet.wipe(mut digest)
+    } else { for i in 0..key.len() { block[i] = key[i] } }
+    for i in 0..128u64 { block[i] = block[i] ^ 0x36u8 }
+    let inner = signet.hash.Sha512.new()
+    inner.update(block)
+    for i in 0..128u64 { block[i] = block[i] ^ 0x6au8 }
+    let outer = signet.hash.Sha512.new()
+    outer.update(block)
+    signet.wipe(mut block)
+    HmacSha512 { inner, outer }
+}
+pub fn HmacSha512.update(mut h: HmacSha512, data: [u8]) { h.inner.update(data) }
+pub fn HmacSha512.finalize(h: HmacSha512) -> signet.Tag64 {
+    let digest = h.inner.finalize()
+    let outer = h.outer.clone()
+    outer.update(digest)
+    let result = outer.finalize()
+    signet.wipe(mut digest)
+    outer.wipe()
+    signet.Tag64.from_bytes(result)
+}
+pub fn HmacSha512.wipe(mut h: HmacSha512) { h.inner.wipe(); h.outer.wipe() }
+pub fn hmac_sha512(key: [u8], data: [u8]) -> signet.Tag64 {
+    let h = HmacSha512.new(key)
+    h.update(data)
+    let tag = h.finalize()
+    h.wipe()
+    tag
+}
+pub fn hmac_sha512_verify(key: [u8], data: [u8], candidate: [u8]) -> () fails { signet.Error } {
+    hmac_sha512(key, data).verify(candidate)?
+}
+
+pub struct HmacSha512_256 { priv inner: signet.hash.Sha512_256, priv outer: signet.hash.Sha512_256 }
+pub fn HmacSha512_256.new(key: [u8]) -> HmacSha512_256 {
+    let block = [0u8; 128]
+    if key.len() > 128u64 {
+        let digest = signet.hash.sha512_256(key)
+        for i in 0..32u64 { block[i] = digest[i] }
+        signet.wipe(mut digest)
+    } else { for i in 0..key.len() { block[i] = key[i] } }
+    for i in 0..128u64 { block[i] = block[i] ^ 0x36u8 }
+    let inner = signet.hash.Sha512_256.new()
+    inner.update(block)
+    for i in 0..128u64 { block[i] = block[i] ^ 0x6au8 }
+    let outer = signet.hash.Sha512_256.new()
+    outer.update(block)
+    signet.wipe(mut block)
+    HmacSha512_256 { inner, outer }
+}
+pub fn HmacSha512_256.update(mut h: HmacSha512_256, data: [u8]) { h.inner.update(data) }
+pub fn HmacSha512_256.finalize(h: HmacSha512_256) -> signet.Tag32 {
+    let digest = h.inner.finalize()
+    let outer = h.outer.clone()
+    outer.update(digest)
+    let result = outer.finalize()
+    signet.wipe(mut digest)
+    outer.wipe()
+    signet.Tag32.from_bytes(result)
+}
+pub fn HmacSha512_256.wipe(mut h: HmacSha512_256) { h.inner.wipe(); h.outer.wipe() }
+pub fn hmac_sha512_256(key: [u8], data: [u8]) -> signet.Tag32 {
+    let h = HmacSha512_256.new(key)
+    h.update(data)
+    let tag = h.finalize()
+    h.wipe()
+    tag
+}
+pub fn hmac_sha512_256_verify(key: [u8], data: [u8], candidate: [u8]) -> () fails { signet.Error } {
+    hmac_sha512_256(key, data).verify(candidate)?
+}
+
+pub struct HmacSha3_256 { priv inner: signet.hash.Sha3_256, priv outer: signet.hash.Sha3_256 }
+pub fn HmacSha3_256.new(key: [u8]) -> HmacSha3_256 {
+    let block = [0u8; 136]
+    if key.len() > 136u64 {
+        let digest = signet.hash.sha3_256(key)
+        for i in 0..32u64 { block[i] = digest[i] }
+        signet.wipe(mut digest)
+    } else { for i in 0..key.len() { block[i] = key[i] } }
+    for i in 0..136u64 { block[i] = block[i] ^ 0x36u8 }
+    let inner = signet.hash.Sha3_256.new()
+    inner.update(block)
+    for i in 0..136u64 { block[i] = block[i] ^ 0x6au8 }
+    let outer = signet.hash.Sha3_256.new()
+    outer.update(block)
+    signet.wipe(mut block)
+    HmacSha3_256 { inner, outer }
+}
+pub fn HmacSha3_256.update(mut h: HmacSha3_256, data: [u8]) { h.inner.update(data) }
+pub fn HmacSha3_256.finalize(h: HmacSha3_256) -> signet.Tag32 {
+    let digest = h.inner.finalize()
+    let outer = h.outer.clone()
+    outer.update(digest)
+    let result = outer.finalize()
+    signet.wipe(mut digest)
+    outer.wipe()
+    signet.Tag32.from_bytes(result)
+}
+pub fn HmacSha3_256.wipe(mut h: HmacSha3_256) { h.inner.wipe(); h.outer.wipe() }
+pub fn hmac_sha3_256(key: [u8], data: [u8]) -> signet.Tag32 {
+    let h = HmacSha3_256.new(key)
+    h.update(data)
+    let tag = h.finalize()
+    h.wipe()
+    tag
+}
+pub fn hmac_sha3_256_verify(key: [u8], data: [u8], candidate: [u8]) -> () fails { signet.Error } {
+    hmac_sha3_256(key, data).verify(candidate)?
+}
+
+pub struct HmacSha3_512 { priv inner: signet.hash.Sha3_512, priv outer: signet.hash.Sha3_512 }
+pub fn HmacSha3_512.new(key: [u8]) -> HmacSha3_512 {
+    let block = [0u8; 72]
+    if key.len() > 72u64 {
+        let digest = signet.hash.sha3_512(key)
+        for i in 0..64u64 { block[i] = digest[i] }
+        signet.wipe(mut digest)
+    } else { for i in 0..key.len() { block[i] = key[i] } }
+    for i in 0..72u64 { block[i] = block[i] ^ 0x36u8 }
+    let inner = signet.hash.Sha3_512.new()
+    inner.update(block)
+    for i in 0..72u64 { block[i] = block[i] ^ 0x6au8 }
+    let outer = signet.hash.Sha3_512.new()
+    outer.update(block)
+    signet.wipe(mut block)
+    HmacSha3_512 { inner, outer }
+}
+pub fn HmacSha3_512.update(mut h: HmacSha3_512, data: [u8]) { h.inner.update(data) }
+pub fn HmacSha3_512.finalize(h: HmacSha3_512) -> signet.Tag64 {
+    let digest = h.inner.finalize()
+    let outer = h.outer.clone()
+    outer.update(digest)
+    let result = outer.finalize()
+    signet.wipe(mut digest)
+    outer.wipe()
+    signet.Tag64.from_bytes(result)
+}
+pub fn HmacSha3_512.wipe(mut h: HmacSha3_512) { h.inner.wipe(); h.outer.wipe() }
+pub fn hmac_sha3_512(key: [u8], data: [u8]) -> signet.Tag64 {
+    let h = HmacSha3_512.new(key)
+    h.update(data)
+    let tag = h.finalize()
+    h.wipe()
+    tag
+}
+pub fn hmac_sha3_512_verify(key: [u8], data: [u8], candidate: [u8]) -> () fails { signet.Error } {
+    hmac_sha3_512(key, data).verify(candidate)?
+}
+

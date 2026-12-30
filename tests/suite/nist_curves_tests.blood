@@ -1,0 +1,281 @@
+namespace suite.nist_curves
+
+priv fn nist_decode32(hex: [u8]) -> [u8; 32] fails { signet.Error } {
+    let out = [0u8; 32]
+    assert signet.encoding.hex_decode(hex, mut out)? == 32u64
+    out
+}
+
+priv fn nist_decode48(hex: [u8]) -> [u8; 48] fails { signet.Error } {
+    let out = [0u8; 48]
+    assert signet.encoding.hex_decode(hex, mut out)? == 48u64
+    out
+}
+
+priv fn nist_decode64(hex: [u8]) -> [u8; 64] fails { signet.Error } {
+    let out = [0u8; 64]
+    assert signet.encoding.hex_decode(hex, mut out)? == 64u64
+    out
+}
+
+priv fn nist_decode96(hex: [u8]) -> [u8; 96] fails { signet.Error } {
+    let out = [0u8; 96]
+    assert signet.encoding.hex_decode(hex, mut out)? == 96u64
+    out
+}
+
+// RFC 5903 §8.1.
+test "nist p256 RFC 5903 public keys and shared x in both SEC 1 formats" {
+    let initiator = nist_decode32(b"c88f01f510d9ac3f70a292daa2316de544e9aab8afe84049c62a9c57862d1433")?
+    let responder = nist_decode32(b"c6ef9c5d78ae012a011164acb397ce2088685d8f06bf9be0b283ab46476bee53")?
+    let initiator_u = signet.curve.p256_public_key(initiator)?
+    let initiator_c = signet.curve.p256_public_key_compressed(initiator)?
+    let responder_u = signet.curve.p256_public_key(responder)?
+    let responder_c = signet.curve.p256_public_key_compressed(responder)?
+    assert signet.encoding.hex_encode_alloc(initiator_u)?.view_of().eq(b"04dad0b65394221cf9b051e1feca5787d098dfe637fc90b9ef945d0c37725811805271a0461cdb8252d61f1c456fa3e59ab1f45b33accf5f58389e0577b8990bb3")
+    assert signet.encoding.hex_encode_alloc(initiator_c)?.view_of().eq(b"03dad0b65394221cf9b051e1feca5787d098dfe637fc90b9ef945d0c3772581180")
+    assert signet.encoding.hex_encode_alloc(responder_u)?.view_of().eq(b"04d12dfb5289c8d4f81208b70270398c342296970a0bccb74c736fc7554494bf6356fbf3ca366cc23e8157854c13c58d6aac23f046ada30f8353e74f33039872ab")
+    assert signet.encoding.hex_encode_alloc(responder_c)?.view_of().eq(b"03d12dfb5289c8d4f81208b70270398c342296970a0bccb74c736fc7554494bf63")
+    let expected = nist_decode32(b"d6840f6b42f6edafd13116e0e12565202fef8e9ece7dce03812464d04b9442de")?
+    assert signet.curve.p256_ecdh(initiator, responder_u)?.eq(expected)
+    assert signet.curve.p256_ecdh(initiator, responder_c)?.eq(expected)
+    assert signet.curve.p256_ecdh(responder, initiator_u)?.eq(expected)
+    assert signet.curve.p256_ecdh(responder, initiator_c)?.eq(expected)
+}
+
+// NIST CAVP KAS_ECC_CDH_PrimitiveTest.txt, P-256 COUNT = 0.
+test "nist p256 CAVP compressed peer shared x" {
+    let secret = nist_decode32(b"7d7dc5f71eb29ddaf80d6214632eeae03d9058af1fb6d22ed80badb62bc1a534")?
+    let peer = signet.encoding.hex_decode_alloc(b"02700c48f77f56584c5cc632ca65640db91b6bacce3a4df6b42ce7cc838833d287")?
+    let expected = nist_decode32(b"46fc62106420ff012e54a434fbdd2d25ccc5852060561e68040dd7778997bd7b")?
+    assert signet.curve.p256_ecdh(secret, peer.view_of())?.eq(expected)
+}
+
+test "nist p256 rejects malformed SEC 1 points" {
+    let secret = [0u8; 32]
+    secret[31] = 1u8
+    let point = signet.curve.p256_public_key(secret)?
+    point[0] = 7u8 // Hybrid mode is not accepted.
+    assert (try signet.curve.p256_ecdh(secret, point)) is .Err(.InvalidKey)
+    point[0] = 4u8
+    point[64] ^= 1u8
+    assert (try signet.curve.p256_ecdh(secret, point)) is .Err(.InvalidKey)
+    let twist = signet.encoding.hex_decode_alloc(b"020000000000000000000000000000000000000000000000000000000000000001")?
+    assert (try signet.curve.p256_ecdh(secret, twist.view_of())) is .Err(.InvalidKey)
+    let out_of_range_x = signet.encoding.hex_decode_alloc(b"02ffffffff00000001000000000000000000000000ffffffffffffffffffffffff")?
+    assert (try signet.curve.p256_ecdh(secret, out_of_range_x.view_of())) is .Err(.InvalidKey)
+    let out_of_range_y = signet.encoding.hex_decode_alloc(b"046b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296ffffffff00000001000000000000000000000000ffffffffffffffffffffffff")?
+    assert (try signet.curve.p256_ecdh(secret, out_of_range_y.view_of())) is .Err(.InvalidKey)
+    let zero_x = [0u8; 33]
+    zero_x[0] = 2u8
+    assert (try signet.curve.p256_ecdh(secret, zero_x)) is .Err(.InvalidKey)
+    assert (try signet.curve.p256_ecdh(secret, [0u8])) is .Err(.InvalidKey)
+}
+
+test "nist p256 enforces the private scalar range" {
+    let order = nist_decode32(b"ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551")?
+    let last = nist_decode32(b"ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632550")?
+    let valid = signet.curve.p256_public_key_compressed(last)?
+    assert signet.encoding.hex_encode_alloc(valid)?.view_of().eq(b"026b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296")
+    for bad in [[0u8; 32], order, [255u8; 32]] {
+        assert (try signet.curve.p256_public_key(bad)) is .Err(.InvalidKey)
+        assert (try signet.curve.p256_ecdh(bad, valid)) is .Err(.InvalidKey)
+        assert (try signet.curve.p256_ecdsa_sign_sha256(bad, b"sample")) is .Err(.InvalidKey)
+    }
+}
+
+// RFC 6979 A.2.5, SHA-256. Expected low S is min(S, n - S).
+test "nist p256 RFC 6979 signature normalization and legacy verification" {
+    let secret = nist_decode32(b"c9afa9d845ba75166b5c215767b1d6934e50c3db36e89b127b8a622b120f6721")?
+    let pubkey_data = signet.encoding.hex_decode_alloc(b"0460fed4ba255a9d31c961eb74c6356d68c049b8923b61fa6ce669622e60f29fb67903fe1008b8bc99a41ae9e95628bc64f2f1b20c2d7e9f5177a3c294d4462299")?
+    let pubkey = pubkey_data.view_of()
+    let compressed_data = signet.encoding.hex_decode_alloc(b"0360fed4ba255a9d31c961eb74c6356d68c049b8923b61fa6ce669622e60f29fb6")?
+    let compressed = compressed_data.view_of()
+    let low_vectors = [
+        b"efd48b2aacb6a8fd1140dd9cd45e81d69d2c877b56aaf991c34d0ea84eaf37160834e36ad29a83bf2bc9385e491d6099c8fdf9d1ed67aa7ea5f51f93782857a9",
+        b"f1abb023518351cd71d881567b1ea663ed3efcf6c5132b354f28d3b0b7d38367019f4113742a2b14bd25926b49c649155f267e60d3814b4c0cc84250e46f0083",
+    ]
+    let raw_vectors = [
+        b"efd48b2aacb6a8fd1140dd9cd45e81d69d2c877b56aaf991c34d0ea84eaf3716f7cb1c942d657c41d436c7a1b6e29f65f3e900dbb9aff4064dc4ab2f843acda8",
+        b"f1abb023518351cd71d881567b1ea663ed3efcf6c5132b354f28d3b0b7d38367019f4113742a2b14bd25926b49c649155f267e60d3814b4c0cc84250e46f0083",
+    ]
+    let high_s = [true, false]
+    for i in 0..2u64 {
+        let msg: [u8] = if i == 0u64 { b"sample" } else { b"test" }
+        let digest = signet.hash.sha256(msg)
+        let sig = signet.curve.p256_ecdsa_sign_sha256(secret, msg)?
+        assert signet.encoding.hex_encode_alloc(sig)?.view_of().eq(low_vectors[i])
+        signet.curve.p256_ecdsa_verify_sha256(compressed, msg, sig)?
+        let raw = nist_decode64(raw_vectors[i])?
+        signet.curve.p256_ecdsa_verify_digest_allow_high_s(pubkey, digest, raw)?
+        if high_s[i] {
+            assert (try signet.curve.p256_ecdsa_verify_digest(pubkey, digest, raw)) is .Err(.AuthFailed)
+        }
+    }
+    let wrong_parity = signet.encoding.hex_decode_alloc(b"0260fed4ba255a9d31c961eb74c6356d68c049b8923b61fa6ce669622e60f29fb6")?
+    let sig = nist_decode64(low_vectors[0])?
+    assert (try signet.curve.p256_ecdsa_verify_sha256(wrong_parity.view_of(), b"sample", sig)) is .Err(.AuthFailed)
+}
+
+// C2SP Wycheproof ecdsa_secp256r1_sha256_p1363_test.json.
+test "nist p256 Wycheproof rejects zero and out-of-range signature scalars" {
+    let pubkey = signet.encoding.hex_decode_alloc(b"042927b10512bae3eddcfe467828128bad2903269919f7086069c8c4df6c732838c7787964eaac00e5921fb1498a60f4606766b3d9685001558d1a974e7341513e")?
+    let msg = signet.encoding.hex_decode_alloc(b"313233343030")?
+    let digest = signet.hash.sha256(msg.view_of())
+    let signatures = [
+        b"00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001", // tcId 12
+        b"00000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000000000000", // tcId 18
+        b"0000000000000000000000000000000000000000000000000000000000000001ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551", // tcId 20
+        b"0000000000000000000000000000000000000000000000000000000000000001ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632552", // tcId 22
+        b"ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc6325510000000000000000000000000000000000000000000000000000000000000001", // tcId 26
+        b"ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc6325520000000000000000000000000000000000000000000000000000000000000001", // tcId 40
+    ]
+    for fixture in signatures {
+        let sig = nist_decode64(fixture)?
+        assert (try signet.curve.p256_ecdsa_verify_digest_allow_high_s(pubkey.view_of(), digest, sig)) is .Err(.AuthFailed)
+    }
+}
+
+test "nist p256 Wycheproof reduces affine x without wrapping r plus n" {
+    let digest = signet.hash.sha256(b"hello, world")
+    {
+        // tcId 257: x = r + n is valid.
+        let pubkey = signet.encoding.hex_decode_alloc(b"04ce24c99032d52ac6ead23c0ae3ec68ef41e51a281fd457808c83136d7dcce90e8f7a154b551e9f39c59279357aa491b2a62bdebc2bb78613883fc72936c057e0")?
+        let sig = nist_decode64(b"0000000000000000000000000000000000000000000000000000000000000003ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc63254e")?
+        signet.curve.p256_ecdsa_verify_digest_allow_high_s(pubkey.view_of(), digest, sig)?
+    }
+    {
+        // tcId 260: r + n overflows the limb width.
+        let pubkey = signet.encoding.hex_decode_alloc(b"04d42ce21e730f3d2a84e949828574b4dceeb77d4f89556735f34fba03028ee3ed32daf8bfd3f0a7a0821170840f4e032056722386b35d9bdd4f4f450696f4fb52")?
+        let sig = nist_decode64(b"00000000ffffffff00000000000000004319055258e8617b0c46353d039cdab4ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc63254e")?
+        assert (try signet.curve.p256_ecdsa_verify_digest_allow_high_s(pubkey.view_of(), digest, sig)) is .Err(.AuthFailed)
+    }
+}
+
+// RFC 5903 §8.2.
+test "nist p384 RFC 5903 public keys and shared x in both SEC 1 formats" {
+    let initiator = nist_decode48(b"099f3c7034d4a2c699884d73a375a67f7624ef7c6b3c0f160647b67414dce655e35b538041e649ee3faef896783ab194")?
+    let responder = nist_decode48(b"41cb0779b4bdb85d47846725fbec3c9430fab46cc8dc5060855cc9bda0aa2942e0308312916b8ed2960e4bd55a7448fc")?
+    let initiator_u = signet.curve.p384_public_key(initiator)?
+    let initiator_c = signet.curve.p384_public_key_compressed(initiator)?
+    let responder_u = signet.curve.p384_public_key(responder)?
+    let responder_c = signet.curve.p384_public_key_compressed(responder)?
+    assert signet.encoding.hex_encode_alloc(initiator_u)?.view_of().eq(b"04667842d7d180ac2cde6f74f37551f55755c7645c20ef73e31634fe72b4c55ee6de3ac808acb4bdb4c88732aee95f41aa9482ed1fc0eeb9cafc4984625ccfc23f65032149e0e144ada024181535a0f38eeb9fcff3c2c947dae69b4c634573a81c")
+    assert signet.encoding.hex_encode_alloc(initiator_c)?.view_of().eq(b"02667842d7d180ac2cde6f74f37551f55755c7645c20ef73e31634fe72b4c55ee6de3ac808acb4bdb4c88732aee95f41aa")
+    assert signet.encoding.hex_encode_alloc(responder_u)?.view_of().eq(b"04e558dbef53eecde3d3fccfc1aea08a89a987475d12fd950d83cfa41732bc509d0d1ac43a0336def96fda41d0774a3571dcfbec7aacf3196472169e838430367f66eebe3c6e70c416dd5f0c68759dd1fff83fa40142209dff5eaad96db9e6386c")
+    assert signet.encoding.hex_encode_alloc(responder_c)?.view_of().eq(b"02e558dbef53eecde3d3fccfc1aea08a89a987475d12fd950d83cfa41732bc509d0d1ac43a0336def96fda41d0774a3571")
+    let expected = nist_decode48(b"11187331c279962d93d604243fd592cb9d0a926f422e47187521287e7156c5c4d603135569b9e9d09cf5d4a270f59746")?
+    assert signet.curve.p384_ecdh(initiator, responder_u)?.eq(expected)
+    assert signet.curve.p384_ecdh(initiator, responder_c)?.eq(expected)
+    assert signet.curve.p384_ecdh(responder, initiator_u)?.eq(expected)
+    assert signet.curve.p384_ecdh(responder, initiator_c)?.eq(expected)
+}
+
+// NIST CAVP KAS_ECC_CDH_PrimitiveTest.txt, P-384 COUNT = 1.
+test "nist p384 CAVP compressed peer shared x" {
+    let secret = nist_decode48(b"92860c21bde06165f8e900c687f8ef0a05d14f290b3f07d8b3a8cc6404366e5d5119cd6d03fb12dc58e89f13df9cd783")?
+    let peer = signet.encoding.hex_decode_alloc(b"0330f43fcf2b6b00de53f624f1543090681839717d53c7c955d1d69efaf0349b7363acb447240101cbb3af6641ce4b88e0")?
+    let expected = nist_decode48(b"a23742a2c267d7425fda94b93f93bbcc24791ac51cd8fd501a238d40812f4cbfc59aac9520d758cf789c76300c69d2ff")?
+    assert signet.curve.p384_ecdh(secret, peer.view_of())?.eq(expected)
+}
+
+test "nist p384 rejects malformed SEC 1 points" {
+    let secret = [0u8; 48]
+    secret[47] = 1u8
+    let point = signet.curve.p384_public_key(secret)?
+    point[0] = 7u8 // Hybrid mode is not accepted.
+    assert (try signet.curve.p384_ecdh(secret, point)) is .Err(.InvalidKey)
+    point[0] = 4u8
+    point[96] ^= 1u8
+    assert (try signet.curve.p384_ecdh(secret, point)) is .Err(.InvalidKey)
+    let twist = signet.encoding.hex_decode_alloc(b"02000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001")?
+    assert (try signet.curve.p384_ecdh(secret, twist.view_of())) is .Err(.InvalidKey)
+    let out_of_range_x = signet.encoding.hex_decode_alloc(b"02fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffffffff0000000000000000ffffffff")?
+    assert (try signet.curve.p384_ecdh(secret, out_of_range_x.view_of())) is .Err(.InvalidKey)
+    let out_of_range_y = signet.encoding.hex_decode_alloc(b"04aa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e082542a385502f25dbf55296c3a545e3872760ab7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffffffff0000000000000000ffffffff")?
+    assert (try signet.curve.p384_ecdh(secret, out_of_range_y.view_of())) is .Err(.InvalidKey)
+    let zero_x = [0u8; 49]
+    zero_x[0] = 2u8
+    assert (try signet.curve.p384_ecdh(secret, zero_x)) is .Err(.InvalidKey)
+    assert (try signet.curve.p384_ecdh(secret, [0u8])) is .Err(.InvalidKey)
+}
+
+test "nist p384 enforces the private scalar range" {
+    let order = nist_decode48(b"ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973")?
+    let last = nist_decode48(b"ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52972")?
+    let valid = signet.curve.p384_public_key_compressed(last)?
+    assert signet.encoding.hex_encode_alloc(valid)?.view_of().eq(b"02aa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e082542a385502f25dbf55296c3a545e3872760ab7")
+    for bad in [[0u8; 48], order, [255u8; 48]] {
+        assert (try signet.curve.p384_public_key(bad)) is .Err(.InvalidKey)
+        assert (try signet.curve.p384_ecdh(bad, valid)) is .Err(.InvalidKey)
+        assert (try signet.curve.p384_ecdsa_sign_sha384(bad, b"sample")) is .Err(.InvalidKey)
+    }
+}
+
+// RFC 6979 A.2.6, SHA-384. Expected low S is min(S, n - S).
+test "nist p384 RFC 6979 signature normalization and legacy verification" {
+    let secret = nist_decode48(b"6b9d3dad2e1b8c1c05b19875b6659f4de23c3b667bf297ba9aa47740787137d896d5724e4c70a825f872c9ea60d2edf5")?
+    let pubkey_data = signet.encoding.hex_decode_alloc(b"04ec3a4e415b4e19a4568618029f427fa5da9a8bc4ae92e02e06aae5286b300c64def8f0ea9055866064a254515480bc138015d9b72d7d57244ea8ef9ac0c621896708a59367f9dfb9f54ca84b3f1c9db1288b231c3ae0d4fe7344fd2533264720")?
+    let pubkey = pubkey_data.view_of()
+    let compressed_data = signet.encoding.hex_decode_alloc(b"02ec3a4e415b4e19a4568618029f427fa5da9a8bc4ae92e02e06aae5286b300c64def8f0ea9055866064a254515480bc13")?
+    let compressed = compressed_data.view_of()
+    let low_vectors = [
+        b"94edbb92a5ecb8aad4736e56c691916b3f88140666ce9fa73d64c4ea95ad133c81a648152e44acf96e36dd1e80fabe466610b514ea0e87315e01bf24d9fcec70ecf18bf5e69dbad9a727ea302393848fb4f04c6cd0423fdc7169525094629eab",
+        b"8203b63d3c853e8d77227fb377bcf7b7b772e97892a80f36ab775d509d7a5feb0542a7f0812998da8f1dd3ca3cf023db222f89fbb72bd275bc50ba507c9031b21741f94b7a1649e444e71e6edcfe09feeda66eae426701132db096e8860a83ce",
+    ]
+    let raw_vectors = [
+        b"94edbb92a5ecb8aad4736e56c691916b3f88140666ce9fa73d64c4ea95ad133c81a648152e44acf96e36dd1e80fabe4699ef4aeb15f178cea1fe40db2603138f130e740a19624526203b6351d0a3a94fa329c145786e679e7b82c71a38628ac8",
+        b"8203b63d3c853e8d77227fb377bcf7b7b772e97892a80f36ab775d509d7a5feb0542a7f0812998da8f1dd3ca3cf023dbddd0760448d42d8a43af45af836fce4de8be06b485e9b61b827c2f13173923e06a739f040649a667bf3b828246baa5a5",
+    ]
+    let high_s = [true, true]
+    for i in 0..2u64 {
+        let msg: [u8] = if i == 0u64 { b"sample" } else { b"test" }
+        let digest = signet.hash.sha384(msg)
+        let sig = signet.curve.p384_ecdsa_sign_sha384(secret, msg)?
+        assert signet.encoding.hex_encode_alloc(sig)?.view_of().eq(low_vectors[i])
+        signet.curve.p384_ecdsa_verify_sha384(compressed, msg, sig)?
+        let raw = nist_decode96(raw_vectors[i])?
+        signet.curve.p384_ecdsa_verify_digest_allow_high_s(pubkey, digest, raw)?
+        if high_s[i] {
+            assert (try signet.curve.p384_ecdsa_verify_digest(pubkey, digest, raw)) is .Err(.AuthFailed)
+        }
+    }
+    let wrong_parity = signet.encoding.hex_decode_alloc(b"03ec3a4e415b4e19a4568618029f427fa5da9a8bc4ae92e02e06aae5286b300c64def8f0ea9055866064a254515480bc13")?
+    let sig = nist_decode96(low_vectors[0])?
+    assert (try signet.curve.p384_ecdsa_verify_sha384(wrong_parity.view_of(), b"sample", sig)) is .Err(.AuthFailed)
+}
+
+// C2SP Wycheproof ecdsa_secp384r1_sha384_p1363_test.json.
+test "nist p384 Wycheproof rejects zero and out-of-range signature scalars" {
+    let pubkey = signet.encoding.hex_decode_alloc(b"042da57dda1089276a543f9ffdac0bff0d976cad71eb7280e7d9bfd9fee4bdb2f20f47ff888274389772d98cc5752138aa4b6d054d69dcf3e25ec49df870715e34883b1836197d76f8ad962e78f6571bbc7407b0d6091f9e4d88f014274406174f")?
+    let msg = signet.encoding.hex_decode_alloc(b"313233343030")?
+    let digest = signet.hash.sha384(msg.view_of())
+    let signatures = [
+        b"000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001", // tcId 12
+        b"000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000", // tcId 18
+        b"000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973", // tcId 20
+        b"000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52974", // tcId 22
+        b"ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001", // tcId 26
+        b"ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52974000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001", // tcId 40
+    ]
+    for fixture in signatures {
+        let sig = nist_decode96(fixture)?
+        assert (try signet.curve.p384_ecdsa_verify_digest_allow_high_s(pubkey.view_of(), digest, sig)) is .Err(.AuthFailed)
+    }
+}
+
+test "nist p384 Wycheproof reduces affine x without wrapping r plus n" {
+    let digest = signet.hash.sha384(b"hello, world")
+    {
+        // tcId 275: x = r + n is valid.
+        let pubkey = signet.encoding.hex_decode_alloc(b"0401b54a697305092bac2939fb906d7471b411c4eba8654169166a5da3810e1fc96795df921f7abbf519be4a027435176ca19012a3518773d508106d4153adee43c3c384fa62ce36a4addea08f593ec9c76b09a6b9c69d29bd7d47eb48e167dd2f")?
+        let sig = nist_decode96(b"000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000002ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52970")?
+        signet.curve.p384_ecdsa_verify_digest_allow_high_s(pubkey.view_of(), digest, sig)?
+    }
+    {
+        // tcId 278: r + n overflows the limb width.
+        let pubkey = signet.encoding.hex_decode_alloc(b"04a7d0faaa124302cddcc1f46addca5a4cac48e02387ed0c51c46641a58999f16278255343522467f104bb296670458f817896fa77fb2eb80058b4d86b94a633bc82184843c9b163155e3071c4e1c876f6de2c91444393b22019e4f83a8d34b0d2")?
+        let sig = nist_decode96(b"000000000000000000000000000000000000000000000000389cb27e0bc8d220a7e5f24db74f58851313e695333ad68fffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52970")?
+        assert (try signet.curve.p384_ecdsa_verify_digest_allow_high_s(pubkey.view_of(), digest, sig)) is .Err(.AuthFailed)
+    }
+}

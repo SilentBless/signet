@@ -1,0 +1,194 @@
+namespace signet.aead
+
+@derive(Copy)
+priv struct PolyvalWord {
+    priv lo: u64
+    priv hi: u64
+}
+
+@inline(always)
+priv fn polyval_xor(a: PolyvalWord, b: PolyvalWord) -> PolyvalWord {
+    PolyvalWord { lo: a.lo ^ b.lo, hi: a.hi ^ b.hi }
+}
+
+@inline(always)
+priv fn polyval_mul_x(a: PolyvalWord) -> PolyvalWord {
+    let mask = signet.ct.mask_u64(a.hi >> 63)
+    PolyvalWord { lo: (a.lo << 1) ^ (mask & 1u64), hi: ((a.hi << 1) | (a.lo >> 63)) ^ (mask & 0xc200000000000000u64) }
+}
+
+@inline(always)
+priv fn polyval_product(a: PolyvalWord, b: PolyvalWord, mut out: [u64; 6]) {
+    let (a0, a1) = signet.ct.clmul64_wide(a.lo, b.lo)
+    let (b0, b1) = signet.ct.clmul64_wide(a.hi, b.hi)
+    let (c0, c1) = signet.ct.clmul64_wide(a.lo ^ a.hi, b.lo ^ b.hi)
+    out[0] ^= a0
+    out[1] ^= a1
+    out[2] ^= b0
+    out[3] ^= b1
+    out[4] ^= c0
+    out[5] ^= c1
+}
+
+// Cancel the low limbs with the nonzero terms of P, then shift by x^128 for RFC 8452 dot().
+@inline(always)
+priv fn polyval_reduce(w: [u64; 6]) -> PolyvalWord {
+    let l0 = (w[0] << 57) ^ (w[0] << 62) ^ (w[0] << 63)
+    let h0 = (w[0] >> 7) ^ (w[0] >> 2) ^ (w[0] >> 1)
+    let middle = w[1] ^ w[4] ^ w[0] ^ w[2] ^ l0
+    let l1 = (middle << 57) ^ (middle << 62) ^ (middle << 63)
+    let h1 = (middle >> 7) ^ (middle >> 2) ^ (middle >> 1)
+    PolyvalWord { lo: w[2] ^ w[5] ^ w[1] ^ w[3] ^ w[0] ^ h0 ^ l1, hi: w[3] ^ middle ^ h1 }
+}
+
+@inline(always)
+priv fn polyval_dot(a: PolyvalWord, b: PolyvalWord) -> PolyvalWord {
+    let w = [0u64; 6]
+    polyval_product(a, b, mut w)
+    polyval_reduce(w)
+}
+
+@inline(always)
+priv fn polyval_load(b: [u8], at: u64, reversed: bool) -> PolyvalWord {
+    if reversed {
+        PolyvalWord { lo: std.bytes.load_u64_be(b, at + 8u64), hi: std.bytes.load_u64_be(b, at) }
+    } else {
+        PolyvalWord { lo: std.bytes.load_u64_le(b, at), hi: std.bytes.load_u64_le(b, at + 8u64) }
+    }
+}
+
+/// RFC 8452 POLYVAL with an independently padded input segment per `update_padded` call.
+pub struct Polyval {
+    priv powers_lo: [u64; 8]
+    priv powers_hi: [u64; 8]
+    priv state: [u64; 2]
+    priv has_bulk_powers: bool
+}
+
+priv fn polyval_init(h: PolyvalWord) -> Polyval {
+    let h2 = polyval_dot(h, h)
+    let h3 = polyval_dot(h2, h)
+    let h4 = polyval_dot(h2, h2)
+    Polyval {
+        powers_lo: [h.lo, h2.lo, h3.lo, h4.lo, 0u64, 0u64, 0u64, 0u64],
+        powers_hi: [h.hi, h2.hi, h3.hi, h4.hi, 0u64, 0u64, 0u64, 0u64],
+        state: [0u64; 2],
+        has_bulk_powers: false,
+    }
+}
+
+pub fn Polyval.new(h: [u8; 16]) -> Polyval {
+    polyval_init(polyval_load(h, 0u64, false))
+}
+
+@inline(always)
+priv fn polyval_power(s: Polyval, at: u64) -> PolyvalWord {
+    PolyvalWord { lo: s.powers_lo[at], hi: s.powers_hi[at] }
+}
+
+@inline(always)
+priv fn polyval_state(s: Polyval) -> PolyvalWord {
+    PolyvalWord { lo: s.state[0], hi: s.state[1] }
+}
+
+@inline(always)
+priv fn polyval_update(mut s: Polyval, b: PolyvalWord) {
+    let r = polyval_dot(polyval_xor(polyval_state(s), b), polyval_power(s, 0u64))
+    s.state = [r.lo, r.hi]
+}
+
+pub fn Polyval.update_block(mut s: Polyval, block: [u8; 16]) {
+    polyval_update(mut s, polyval_load(block, 0u64, false))
+}
+
+@inline(always)
+priv fn polyval_padded(mut s: Polyval, data: [u8], reversed: bool) {
+    let at = 0u64
+    if data.len() >= 128u64 && !s.has_bulk_powers {
+        let h4 = polyval_power(s, 3u64)
+        for i in 0..4 {
+            let p = polyval_dot(h4, polyval_power(s, i))
+            s.powers_lo[i + 4u64] = p.lo
+            s.powers_hi[i + 4u64] = p.hi
+        }
+        s.has_bulk_powers = true
+    }
+    while data.len() - at >= 128u64 {
+        let w = [0u64; 6]
+        polyval_product(polyval_xor(polyval_state(s), polyval_load(data, at, reversed)), polyval_power(s, 7u64), mut w)
+        polyval_product(polyval_load(data, at + 16u64, reversed), polyval_power(s, 6u64), mut w)
+        polyval_product(polyval_load(data, at + 32u64, reversed), polyval_power(s, 5u64), mut w)
+        polyval_product(polyval_load(data, at + 48u64, reversed), polyval_power(s, 4u64), mut w)
+        polyval_product(polyval_load(data, at + 64u64, reversed), polyval_power(s, 3u64), mut w)
+        polyval_product(polyval_load(data, at + 80u64, reversed), polyval_power(s, 2u64), mut w)
+        polyval_product(polyval_load(data, at + 96u64, reversed), polyval_power(s, 1u64), mut w)
+        polyval_product(polyval_load(data, at + 112u64, reversed), polyval_power(s, 0u64), mut w)
+        let r = polyval_reduce(w)
+        s.state = [r.lo, r.hi]
+        at += 128u64
+    }
+    if data.len() - at >= 64u64 {
+        let w = [0u64; 6]
+        polyval_product(polyval_xor(polyval_state(s), polyval_load(data, at, reversed)), polyval_power(s, 3u64), mut w)
+        polyval_product(polyval_load(data, at + 16u64, reversed), polyval_power(s, 2u64), mut w)
+        polyval_product(polyval_load(data, at + 32u64, reversed), polyval_power(s, 1u64), mut w)
+        polyval_product(polyval_load(data, at + 48u64, reversed), polyval_power(s, 0u64), mut w)
+        let r = polyval_reduce(w)
+        s.state = [r.lo, r.hi]
+        at += 64u64
+    }
+    while data.len() - at >= 16u64 {
+        polyval_update(mut s, polyval_load(data, at, reversed))
+        at += 16u64
+    }
+    if at < data.len() {
+        let block = [0u8; 16]
+        for i in 0..(data.len() - at) { block[i] = data[at + i] }
+        polyval_update(mut s, polyval_load(block, 0u64, reversed))
+        signet.wipe(mut block)
+    }
+}
+
+pub fn Polyval.update_padded(mut s: Polyval, data: [u8]) {
+    polyval_padded(mut s, data, false)
+}
+
+pub fn Polyval.finalize(s: Polyval) -> [u8; 16] {
+    let out = [0u8; 16]
+    std.bytes.store_u64_le_slice(mut out, 0u64, s.state[0])
+    std.bytes.store_u64_le_slice(mut out, 8u64, s.state[1])
+    out
+}
+
+pub fn Polyval.wipe(mut s: Polyval) {
+    signet.wipe_u64(mut s.powers_lo)
+    signet.wipe_u64(mut s.powers_hi)
+    signet.wipe_u64(mut s.state)
+    s.has_bulk_powers = false
+}
+
+/// SP 800-38D GHASH, expressed through the RFC 8452 Appendix A mapping.
+pub struct Ghash {
+    priv poly: Polyval
+}
+
+pub fn Ghash.new(h: [u8; 16]) -> Ghash {
+    Ghash { poly: polyval_init(polyval_mul_x(polyval_load(h, 0u64, true))) }
+}
+
+pub fn Ghash.update_block(mut s: Ghash, block: [u8; 16]) {
+    polyval_update(mut s.poly, polyval_load(block, 0u64, true))
+}
+
+pub fn Ghash.update_padded(mut s: Ghash, data: [u8]) {
+    polyval_padded(mut s.poly, data, true)
+}
+
+pub fn Ghash.finalize(s: Ghash) -> [u8; 16] {
+    let out = [0u8; 16]
+    std.bytes.store_u64_be_slice(mut out, 0u64, s.poly.state[1])
+    std.bytes.store_u64_be_slice(mut out, 8u64, s.poly.state[0])
+    out
+}
+
+pub fn Ghash.wipe(mut s: Ghash) { s.poly.wipe() }

@@ -1,0 +1,132 @@
+namespace signet.aead
+
+priv const GCM_MAX_TEXT: u64 = (1u64 << 36) - 32u64
+
+priv fn gcm_check(aad_len: u64, text_len: u64, dst_len: u64) -> () fails { signet.Error } {
+    if text_len > GCM_MAX_TEXT || aad_len > (std.u64.MAX >> 3) { fail signet.Error.LimitExceeded }
+    if dst_len < text_len { fail signet.Error.BufferTooSmall { required: text_len } }
+}
+
+priv fn gcm_hash<T: signet.cipher.AesBlock>(c: T, aad: [u8]) -> Ghash {
+    let h = signet.cipher.AesBlock.encrypt_block(c, [0u8; 16])
+    let hash = Ghash.new(h)
+    signet.wipe(mut h)
+    hash.update_padded(aad)
+    hash
+}
+
+priv fn gcm_finish<T: signet.cipher.AesBlock>(c: T, nonce: [u8; 12], mut hash: Ghash, aad_len: u64, text_len: u64) -> [u8; 16] {
+    let lengths = [0u8; 16]
+    std.bytes.store_u64_be_slice(mut lengths, 0u64, aad_len << 3)
+    std.bytes.store_u64_be_slice(mut lengths, 8u64, text_len << 3)
+    hash.update_block(lengths)
+    let tag = hash.finalize()
+    let j0 = [0u8; 16]
+    for i in 0..12 { j0[i] = nonce[i] }
+    j0[15] = 1u8
+    let mask = signet.cipher.AesBlock.encrypt_block(c, j0)
+    for i in 0..16 { tag[i] ^= mask[i] }
+    signet.wipe(mut mask)
+    tag
+}
+
+priv fn gcm_seal<T: signet.cipher.AesBlock>(c: T, nonce: [u8; 12], aad: [u8], plain: [u8], mut dst: [u8], in_place: bool) -> signet.Tag16 fails { signet.Error } {
+    let n = if in_place { dst.len() } else { plain.len() }
+    gcm_check(aad.len(), n, dst.len())?
+    let hash = gcm_hash(c, aad)
+    defer hash.wipe()
+    let at = 0u64
+    while at < n {
+        // Only the final chunk can need GHASH padding.
+        let end = if n - at < 4096u64 { n } else { at + 4096u64 }
+        let initial = 2u32 + (at >> 4).to_u32()
+        if in_place {
+            signet.cipher.AesBlock.ctr32_xor_in_place(c, nonce, initial, mut dst[at..end])?
+        } else {
+            signet.cipher.AesBlock.ctr32_xor(c, nonce, initial, plain[at..end], mut dst[at..end])?
+        }
+        hash.update_padded(dst[at..end])
+        at = end
+    }
+    signet.Tag16.from_bytes(gcm_finish(c, nonce, mut hash, aad.len(), n))
+}
+
+priv fn gcm_open<T: signet.cipher.AesBlock>(c: T, nonce: [u8; 12], aad: [u8], ct: [u8], tag: [u8; 16], mut dst: [u8], in_place: bool) -> () fails { signet.Error } {
+    let n = if in_place { dst.len() } else { ct.len() }
+    gcm_check(aad.len(), n, dst.len())?
+    let hash = gcm_hash(c, aad)
+    if in_place { hash.update_padded(dst) } else { hash.update_padded(ct) }
+    let expected = gcm_finish(c, nonce, mut hash, aad.len(), n)
+    hash.wipe()
+    let valid = signet.ct.eq16(expected, tag)
+    signet.wipe(mut expected)
+    if !valid {
+        signet.wipe(mut dst)
+        fail signet.Error.AuthFailed
+    }
+    if in_place {
+        signet.cipher.AesBlock.ctr32_xor_in_place(c, nonce, 2u32, mut dst)?
+    } else {
+        signet.cipher.AesBlock.ctr32_xor(c, nonce, 2u32, ct, mut dst)?
+    }
+}
+
+/// Writes the ciphertext to `ct_out` and returns its tag. Never reuse a nonce with the same key.
+pub fn aes128_gcm_seal(key: [u8; 16], nonce: [u8; 12], aad: [u8], plain: [u8], mut ct_out: [u8]) -> signet.Tag16 fails { signet.Error } {
+    let c = signet.cipher.Aes128.new(key)
+    let result = try gcm_seal(c, nonce, aad, plain, mut ct_out, false)
+    c.wipe()
+    match result { .Ok(tag) => tag, .Err(err) => fail err }
+}
+
+/// Encrypts `buf` and returns its tag. Never reuse a nonce with the same key.
+pub fn aes128_gcm_seal_in_place(key: [u8; 16], nonce: [u8; 12], aad: [u8], mut buf: [u8]) -> signet.Tag16 fails { signet.Error } {
+    let c = signet.cipher.Aes128.new(key)
+    let result = try gcm_seal(c, nonce, aad, [0u8], mut buf, true)
+    c.wipe()
+    match result { .Ok(tag) => tag, .Err(err) => fail err }
+}
+
+pub fn aes128_gcm_open(key: [u8; 16], nonce: [u8; 12], aad: [u8], ct: [u8], tag: [u8; 16], mut plain_out: [u8]) -> () fails { signet.Error } {
+    let c = signet.cipher.Aes128.new(key)
+    let result = try gcm_open(c, nonce, aad, ct, tag, mut plain_out, false)
+    c.wipe()
+    match result { .Ok(_) => (), .Err(err) => fail err }
+}
+
+pub fn aes128_gcm_open_in_place(key: [u8; 16], nonce: [u8; 12], aad: [u8], mut buf: [u8], tag: [u8; 16]) -> () fails { signet.Error } {
+    let c = signet.cipher.Aes128.new(key)
+    let result = try gcm_open(c, nonce, aad, [0u8], tag, mut buf, true)
+    c.wipe()
+    match result { .Ok(_) => (), .Err(err) => fail err }
+}
+
+/// Writes the ciphertext to `ct_out` and returns its tag. Never reuse a nonce with the same key.
+pub fn aes256_gcm_seal(key: [u8; 32], nonce: [u8; 12], aad: [u8], plain: [u8], mut ct_out: [u8]) -> signet.Tag16 fails { signet.Error } {
+    let c = signet.cipher.Aes256.new(key)
+    let result = try gcm_seal(c, nonce, aad, plain, mut ct_out, false)
+    c.wipe()
+    match result { .Ok(tag) => tag, .Err(err) => fail err }
+}
+
+/// Encrypts `buf` and returns its tag. Never reuse a nonce with the same key.
+pub fn aes256_gcm_seal_in_place(key: [u8; 32], nonce: [u8; 12], aad: [u8], mut buf: [u8]) -> signet.Tag16 fails { signet.Error } {
+    let c = signet.cipher.Aes256.new(key)
+    let result = try gcm_seal(c, nonce, aad, [0u8], mut buf, true)
+    c.wipe()
+    match result { .Ok(tag) => tag, .Err(err) => fail err }
+}
+
+pub fn aes256_gcm_open(key: [u8; 32], nonce: [u8; 12], aad: [u8], ct: [u8], tag: [u8; 16], mut plain_out: [u8]) -> () fails { signet.Error } {
+    let c = signet.cipher.Aes256.new(key)
+    let result = try gcm_open(c, nonce, aad, ct, tag, mut plain_out, false)
+    c.wipe()
+    match result { .Ok(_) => (), .Err(err) => fail err }
+}
+
+pub fn aes256_gcm_open_in_place(key: [u8; 32], nonce: [u8; 12], aad: [u8], mut buf: [u8], tag: [u8; 16]) -> () fails { signet.Error } {
+    let c = signet.cipher.Aes256.new(key)
+    let result = try gcm_open(c, nonce, aad, [0u8], tag, mut buf, true)
+    c.wipe()
+    match result { .Ok(_) => (), .Err(err) => fail err }
+}

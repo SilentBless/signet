@@ -1,0 +1,4 @@
+Workspace {
+    members: ["pkg/signet", "pkg/signet_sys", "tests/suite"]
+    toolchain: "0.0.26"
+}

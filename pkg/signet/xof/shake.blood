@@ -1,0 +1,19 @@
+namespace signet.xof
+
+pub struct Shake128 { priv sponge: signet.hash.KeccakSponge }
+pub fn Shake128.new() -> Shake128 { Shake128 { sponge: signet.hash.KeccakSponge.new128(0x1fu8) } }
+// Updates after squeezing starts are ignored.
+pub fn Shake128.update(mut x: Shake128, data: [u8]) { x.sponge.update(data) }
+pub fn Shake128.squeeze(mut x: Shake128, mut out: [u8]) { x.sponge.squeeze(mut out) }
+pub fn Shake128.wipe(mut x: Shake128) { x.sponge.wipe() }
+pub fn Shake128.reset(mut x: Shake128) { x.wipe(); x = Shake128.new() }
+pub fn shake128(data: [u8], mut out: [u8]) { let x = Shake128.new(); x.update(data); x.squeeze(mut out) }
+
+pub struct Shake256 { priv sponge: signet.hash.KeccakSponge }
+pub fn Shake256.new() -> Shake256 { Shake256 { sponge: signet.hash.KeccakSponge.new256(0x1fu8) } }
+// Updates after squeezing starts are ignored.
+pub fn Shake256.update(mut x: Shake256, data: [u8]) { x.sponge.update(data) }
+pub fn Shake256.squeeze(mut x: Shake256, mut out: [u8]) { x.sponge.squeeze(mut out) }
+pub fn Shake256.wipe(mut x: Shake256) { x.sponge.wipe() }
+pub fn Shake256.reset(mut x: Shake256) { x.wipe(); x = Shake256.new() }
+pub fn shake256(data: [u8], mut out: [u8]) { let x = Shake256.new(); x.update(data); x.squeeze(mut out) }

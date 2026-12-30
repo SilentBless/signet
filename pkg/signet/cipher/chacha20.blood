@@ -1,0 +1,392 @@
+namespace signet.cipher
+
+@inline(always)
+@overflow(wrap)
+priv fn chacha_qr4(mut a: simd<u32, 4>, mut b: simd<u32, 4>, mut c: simd<u32, 4>, mut d: simd<u32, 4>) {
+    a = a + b
+    d = std.simd.u32x4.rotate_left(d ^ a, 16)
+    c = c + d
+    b = std.simd.u32x4.rotate_left(b ^ c, 12)
+    a = a + b
+    d = std.simd.u32x4.rotate_left(d ^ a, 8)
+    c = c + d
+    b = std.simd.u32x4.rotate_left(b ^ c, 7)
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn chacha_qr8(mut a: simd<u32, 8>, mut b: simd<u32, 8>, mut c: simd<u32, 8>, mut d: simd<u32, 8>) {
+    a = a + b
+    d = std.simd.u32x8.rotate_left(d ^ a, 16)
+    c = c + d
+    b = std.simd.u32x8.rotate_left(b ^ c, 12)
+    a = a + b
+    d = std.simd.u32x8.rotate_left(d ^ a, 8)
+    c = c + d
+    b = std.simd.u32x8.rotate_left(b ^ c, 7)
+}
+
+@inline(always)
+priv fn chacha_shift1(v: simd<u32, 4>) -> simd<u32, 4> {
+    let x = std.simd.u32x4.to_array(v)
+    std.simd.u32x4.from_array([x[1], x[2], x[3], x[0]])
+}
+
+@inline(always)
+priv fn chacha_shift2(v: simd<u32, 4>) -> simd<u32, 4> {
+    let x = std.simd.u32x4.to_array(v)
+    std.simd.u32x4.from_array([x[2], x[3], x[0], x[1]])
+}
+
+@inline(always)
+priv fn chacha_shift3(v: simd<u32, 4>) -> simd<u32, 4> {
+    let x = std.simd.u32x4.to_array(v)
+    std.simd.u32x4.from_array([x[3], x[0], x[1], x[2]])
+}
+
+@inline(always)
+priv fn chacha_rounds_double(mut a: simd<u32, 4>, mut b: simd<u32, 4>, mut c: simd<u32, 4>, mut d: simd<u32, 4>) {
+    chacha_qr4(mut a, mut b, mut c, mut d)
+    b = chacha_shift1(b)
+    c = chacha_shift2(c)
+    d = chacha_shift3(d)
+    chacha_qr4(mut a, mut b, mut c, mut d)
+    b = chacha_shift3(b)
+    c = chacha_shift2(c)
+    d = chacha_shift1(d)
+}
+
+priv fn chacha_rounds(mut a: simd<u32, 4>, mut b: simd<u32, 4>, mut c: simd<u32, 4>, mut d: simd<u32, 4>) {
+    chacha_rounds_double(mut a, mut b, mut c, mut d)
+    chacha_rounds_double(mut a, mut b, mut c, mut d)
+    chacha_rounds_double(mut a, mut b, mut c, mut d)
+    chacha_rounds_double(mut a, mut b, mut c, mut d)
+    chacha_rounds_double(mut a, mut b, mut c, mut d)
+    chacha_rounds_double(mut a, mut b, mut c, mut d)
+    chacha_rounds_double(mut a, mut b, mut c, mut d)
+    chacha_rounds_double(mut a, mut b, mut c, mut d)
+    chacha_rounds_double(mut a, mut b, mut c, mut d)
+    chacha_rounds_double(mut a, mut b, mut c, mut d)
+}
+
+priv const CHACHA_SIGMA: [u32; 4] = [0x61707865u32, 0x3320646eu32, 0x79622d32u32, 0x6b206574u32]
+
+@overflow(wrap)
+pub fn chacha20_block_into(key: [u8], counter: u32, nonce: [u8], mut out: [u8])
+    requires key.len == 32u64 && nonce.len == 12u64 && out.len == 64u64
+{
+    let a0 = std.simd.u32x4.from_array(CHACHA_SIGMA)
+    let b0 = std.simd.u32x4.load(key, 0)
+    let c0 = std.simd.u32x4.load(key, 16)
+    let d0 = std.simd.u32x4.from_array([counter, std.bytes.load_u32_le(nonce, 0), std.bytes.load_u32_le(nonce, 4), std.bytes.load_u32_le(nonce, 8)])
+    let a = a0
+    let b = b0
+    let c = c0
+    let d = d0
+    chacha_rounds(mut a, mut b, mut c, mut d)
+    std.simd.u32x4.store(a + a0, mut out, 0)
+    std.simd.u32x4.store(b + b0, mut out, 16)
+    std.simd.u32x4.store(c + c0, mut out, 32)
+    std.simd.u32x4.store(d + d0, mut out, 48)
+}
+
+pub fn chacha20_block(key: [u8; 32], counter: u32, nonce: [u8; 12]) -> [u8; 64] {
+    let out = [0u8; 64]
+    chacha20_block_into(key, counter, nonce, mut out)
+    out
+}
+
+pub fn hchacha20(key: [u8; 32], nonce16: [u8; 16]) -> [u8; 32] {
+    let a = std.simd.u32x4.from_array(CHACHA_SIGMA)
+    let b = std.simd.u32x4.load(key, 0)
+    let c = std.simd.u32x4.load(key, 16)
+    let d = std.simd.u32x4.load(nonce16, 0)
+    chacha_rounds(mut a, mut b, mut c, mut d)
+    let out = [0u8; 32]
+    std.simd.u32x4.store(a, mut out, 0)
+    std.simd.u32x4.store(d, mut out, 16)
+    out
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn chacha_store8(a: simd<u32, 8>, b: simd<u32, 8>, c: simd<u32, 8>, d: simd<u32, 8>, mut buf: [u8], at: u64) {
+    let v0 = std.simd.u32x4.from_array([std.simd.u32x8.lane(a, 0), std.simd.u32x8.lane(b, 0), std.simd.u32x8.lane(c, 0), std.simd.u32x8.lane(d, 0)])
+    std.simd.u32x4.store(std.simd.u32x4.load(buf, at + 0u64) ^ v0, mut buf, at + 0u64)
+    let v1 = std.simd.u32x4.from_array([std.simd.u32x8.lane(a, 1), std.simd.u32x8.lane(b, 1), std.simd.u32x8.lane(c, 1), std.simd.u32x8.lane(d, 1)])
+    std.simd.u32x4.store(std.simd.u32x4.load(buf, at + 64u64) ^ v1, mut buf, at + 64u64)
+    let v2 = std.simd.u32x4.from_array([std.simd.u32x8.lane(a, 2), std.simd.u32x8.lane(b, 2), std.simd.u32x8.lane(c, 2), std.simd.u32x8.lane(d, 2)])
+    std.simd.u32x4.store(std.simd.u32x4.load(buf, at + 128u64) ^ v2, mut buf, at + 128u64)
+    let v3 = std.simd.u32x4.from_array([std.simd.u32x8.lane(a, 3), std.simd.u32x8.lane(b, 3), std.simd.u32x8.lane(c, 3), std.simd.u32x8.lane(d, 3)])
+    std.simd.u32x4.store(std.simd.u32x4.load(buf, at + 192u64) ^ v3, mut buf, at + 192u64)
+    let v4 = std.simd.u32x4.from_array([std.simd.u32x8.lane(a, 4), std.simd.u32x8.lane(b, 4), std.simd.u32x8.lane(c, 4), std.simd.u32x8.lane(d, 4)])
+    std.simd.u32x4.store(std.simd.u32x4.load(buf, at + 256u64) ^ v4, mut buf, at + 256u64)
+    let v5 = std.simd.u32x4.from_array([std.simd.u32x8.lane(a, 5), std.simd.u32x8.lane(b, 5), std.simd.u32x8.lane(c, 5), std.simd.u32x8.lane(d, 5)])
+    std.simd.u32x4.store(std.simd.u32x4.load(buf, at + 320u64) ^ v5, mut buf, at + 320u64)
+    let v6 = std.simd.u32x4.from_array([std.simd.u32x8.lane(a, 6), std.simd.u32x8.lane(b, 6), std.simd.u32x8.lane(c, 6), std.simd.u32x8.lane(d, 6)])
+    std.simd.u32x4.store(std.simd.u32x4.load(buf, at + 384u64) ^ v6, mut buf, at + 384u64)
+    let v7 = std.simd.u32x4.from_array([std.simd.u32x8.lane(a, 7), std.simd.u32x8.lane(b, 7), std.simd.u32x8.lane(c, 7), std.simd.u32x8.lane(d, 7)])
+    std.simd.u32x4.store(std.simd.u32x4.load(buf, at + 448u64) ^ v7, mut buf, at + 448u64)
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn chacha_qr1(mut a: u32, mut b: u32, mut c: u32, mut d: u32) {
+    a += b
+    d = (d ^ a).rotate_left(16u32)
+    c += d
+    b = (b ^ c).rotate_left(12u32)
+    a += b
+    d = (d ^ a).rotate_left(8u32)
+    c += d
+    b = (b ^ c).rotate_left(7u32)
+}
+
+@inline(always)
+priv fn chacha_scalar_double(mut x0: u32, mut x1: u32, mut x2: u32, mut x3: u32, mut x4: u32, mut x5: u32, mut x6: u32, mut x7: u32, mut x8: u32, mut x9: u32, mut x10: u32, mut x11: u32, mut x12: u32, mut x13: u32, mut x14: u32, mut x15: u32) {
+    chacha_qr1(mut x0, mut x4, mut x8, mut x12)
+    chacha_qr1(mut x1, mut x5, mut x9, mut x13)
+    chacha_qr1(mut x2, mut x6, mut x10, mut x14)
+    chacha_qr1(mut x3, mut x7, mut x11, mut x15)
+    chacha_qr1(mut x0, mut x5, mut x10, mut x15)
+    chacha_qr1(mut x1, mut x6, mut x11, mut x12)
+    chacha_qr1(mut x2, mut x7, mut x8, mut x13)
+    chacha_qr1(mut x3, mut x4, mut x9, mut x14)
+}
+
+@inline(always)
+priv fn chacha_bulk8_double(mut x0: simd<u32, 8>, mut x1: simd<u32, 8>, mut x2: simd<u32, 8>, mut x3: simd<u32, 8>, mut x4: simd<u32, 8>, mut x5: simd<u32, 8>, mut x6: simd<u32, 8>, mut x7: simd<u32, 8>, mut x8: simd<u32, 8>, mut x9: simd<u32, 8>, mut x10: simd<u32, 8>, mut x11: simd<u32, 8>, mut x12: simd<u32, 8>, mut x13: simd<u32, 8>, mut x14: simd<u32, 8>, mut x15: simd<u32, 8>) {
+    chacha_qr8(mut x0, mut x4, mut x8, mut x12)
+    chacha_qr8(mut x1, mut x5, mut x9, mut x13)
+    chacha_qr8(mut x2, mut x6, mut x10, mut x14)
+    chacha_qr8(mut x3, mut x7, mut x11, mut x15)
+    chacha_qr8(mut x0, mut x5, mut x10, mut x15)
+    chacha_qr8(mut x1, mut x6, mut x11, mut x12)
+    chacha_qr8(mut x2, mut x7, mut x8, mut x13)
+    chacha_qr8(mut x3, mut x4, mut x9, mut x14)
+}
+
+@overflow(wrap)
+priv fn chacha_bulk8(key: [u8; 32], counter: u32, nonce: [u8; 12], mut buf: [u8], at: u64, scalar_counter: u32) -> [u8; 64] {
+    let w0 = std.simd.u32x8.splat(CHACHA_SIGMA[0])
+    let w1 = std.simd.u32x8.splat(CHACHA_SIGMA[1])
+    let w2 = std.simd.u32x8.splat(CHACHA_SIGMA[2])
+    let w3 = std.simd.u32x8.splat(CHACHA_SIGMA[3])
+    let w4 = std.simd.u32x8.splat(std.bytes.load_u32_le(key, 0))
+    let w5 = std.simd.u32x8.splat(std.bytes.load_u32_le(key, 4))
+    let w6 = std.simd.u32x8.splat(std.bytes.load_u32_le(key, 8))
+    let w7 = std.simd.u32x8.splat(std.bytes.load_u32_le(key, 12))
+    let w8 = std.simd.u32x8.splat(std.bytes.load_u32_le(key, 16))
+    let w9 = std.simd.u32x8.splat(std.bytes.load_u32_le(key, 20))
+    let w10 = std.simd.u32x8.splat(std.bytes.load_u32_le(key, 24))
+    let w11 = std.simd.u32x8.splat(std.bytes.load_u32_le(key, 28))
+    let w12 = std.simd.u32x8.splat(counter) + std.simd.u32x8.from_array([0u32, 1u32, 2u32, 3u32, 4u32, 5u32, 6u32, 7u32])
+    let w13 = std.simd.u32x8.splat(std.bytes.load_u32_le(nonce, 0))
+    let w14 = std.simd.u32x8.splat(std.bytes.load_u32_le(nonce, 4))
+    let w15 = std.simd.u32x8.splat(std.bytes.load_u32_le(nonce, 8))
+    let x0 = w0
+    let x1 = w1
+    let x2 = w2
+    let x3 = w3
+    let x4 = w4
+    let x5 = w5
+    let x6 = w6
+    let x7 = w7
+    let x8 = w8
+    let x9 = w9
+    let x10 = w10
+    let x11 = w11
+    let x12 = w12
+    let x13 = w13
+    let x14 = w14
+    let x15 = w15
+    let z0 = std.simd.u32x8.lane(w0, 0)
+    let z1 = std.simd.u32x8.lane(w1, 0)
+    let z2 = std.simd.u32x8.lane(w2, 0)
+    let z3 = std.simd.u32x8.lane(w3, 0)
+    let z4 = std.simd.u32x8.lane(w4, 0)
+    let z5 = std.simd.u32x8.lane(w5, 0)
+    let z6 = std.simd.u32x8.lane(w6, 0)
+    let z7 = std.simd.u32x8.lane(w7, 0)
+    let z8 = std.simd.u32x8.lane(w8, 0)
+    let z9 = std.simd.u32x8.lane(w9, 0)
+    let z10 = std.simd.u32x8.lane(w10, 0)
+    let z11 = std.simd.u32x8.lane(w11, 0)
+    let z12 = scalar_counter
+    let z13 = std.simd.u32x8.lane(w13, 0)
+    let z14 = std.simd.u32x8.lane(w14, 0)
+    let z15 = std.simd.u32x8.lane(w15, 0)
+    for _ in 0..10 {
+        chacha_bulk8_double(mut x0, mut x1, mut x2, mut x3, mut x4, mut x5, mut x6, mut x7, mut x8, mut x9, mut x10, mut x11, mut x12, mut x13, mut x14, mut x15)
+        chacha_scalar_double(mut z0, mut z1, mut z2, mut z3, mut z4, mut z5, mut z6, mut z7, mut z8, mut z9, mut z10, mut z11, mut z12, mut z13, mut z14, mut z15)
+    }
+    chacha_store8(x0 + w0, x1 + w1, x2 + w2, x3 + w3, mut buf, at + 0u64)
+    chacha_store8(x4 + w4, x5 + w5, x6 + w6, x7 + w7, mut buf, at + 16u64)
+    chacha_store8(x8 + w8, x9 + w9, x10 + w10, x11 + w11, mut buf, at + 32u64)
+    chacha_store8(x12 + w12, x13 + w13, x14 + w14, x15 + w15, mut buf, at + 48u64)
+    let out = [0u8; 64]
+    std.bytes.store_u32_le_slice(mut out, 0, z0 + std.simd.u32x8.lane(w0, 0))
+    std.bytes.store_u32_le_slice(mut out, 4, z1 + std.simd.u32x8.lane(w1, 0))
+    std.bytes.store_u32_le_slice(mut out, 8, z2 + std.simd.u32x8.lane(w2, 0))
+    std.bytes.store_u32_le_slice(mut out, 12, z3 + std.simd.u32x8.lane(w3, 0))
+    std.bytes.store_u32_le_slice(mut out, 16, z4 + std.simd.u32x8.lane(w4, 0))
+    std.bytes.store_u32_le_slice(mut out, 20, z5 + std.simd.u32x8.lane(w5, 0))
+    std.bytes.store_u32_le_slice(mut out, 24, z6 + std.simd.u32x8.lane(w6, 0))
+    std.bytes.store_u32_le_slice(mut out, 28, z7 + std.simd.u32x8.lane(w7, 0))
+    std.bytes.store_u32_le_slice(mut out, 32, z8 + std.simd.u32x8.lane(w8, 0))
+    std.bytes.store_u32_le_slice(mut out, 36, z9 + std.simd.u32x8.lane(w9, 0))
+    std.bytes.store_u32_le_slice(mut out, 40, z10 + std.simd.u32x8.lane(w10, 0))
+    std.bytes.store_u32_le_slice(mut out, 44, z11 + std.simd.u32x8.lane(w11, 0))
+    std.bytes.store_u32_le_slice(mut out, 48, z12 + scalar_counter)
+    std.bytes.store_u32_le_slice(mut out, 52, z13 + std.simd.u32x8.lane(w13, 0))
+    std.bytes.store_u32_le_slice(mut out, 56, z14 + std.simd.u32x8.lane(w14, 0))
+    std.bytes.store_u32_le_slice(mut out, 60, z15 + std.simd.u32x8.lane(w15, 0))
+    out
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn chacha_store4(a: simd<u32, 4>, b: simd<u32, 4>, c: simd<u32, 4>, d: simd<u32, 4>, mut buf: [u8], at: u64) {
+    let v0 = std.simd.u32x4.from_array([std.simd.u32x4.lane(a, 0), std.simd.u32x4.lane(b, 0), std.simd.u32x4.lane(c, 0), std.simd.u32x4.lane(d, 0)])
+    std.simd.u32x4.store(std.simd.u32x4.load(buf, at + 0u64) ^ v0, mut buf, at + 0u64)
+    let v1 = std.simd.u32x4.from_array([std.simd.u32x4.lane(a, 1), std.simd.u32x4.lane(b, 1), std.simd.u32x4.lane(c, 1), std.simd.u32x4.lane(d, 1)])
+    std.simd.u32x4.store(std.simd.u32x4.load(buf, at + 64u64) ^ v1, mut buf, at + 64u64)
+    let v2 = std.simd.u32x4.from_array([std.simd.u32x4.lane(a, 2), std.simd.u32x4.lane(b, 2), std.simd.u32x4.lane(c, 2), std.simd.u32x4.lane(d, 2)])
+    std.simd.u32x4.store(std.simd.u32x4.load(buf, at + 128u64) ^ v2, mut buf, at + 128u64)
+    let v3 = std.simd.u32x4.from_array([std.simd.u32x4.lane(a, 3), std.simd.u32x4.lane(b, 3), std.simd.u32x4.lane(c, 3), std.simd.u32x4.lane(d, 3)])
+    std.simd.u32x4.store(std.simd.u32x4.load(buf, at + 192u64) ^ v3, mut buf, at + 192u64)
+}
+
+@inline(always)
+priv fn chacha_bulk4_double(mut x0: simd<u32, 4>, mut x1: simd<u32, 4>, mut x2: simd<u32, 4>, mut x3: simd<u32, 4>, mut x4: simd<u32, 4>, mut x5: simd<u32, 4>, mut x6: simd<u32, 4>, mut x7: simd<u32, 4>, mut x8: simd<u32, 4>, mut x9: simd<u32, 4>, mut x10: simd<u32, 4>, mut x11: simd<u32, 4>, mut x12: simd<u32, 4>, mut x13: simd<u32, 4>, mut x14: simd<u32, 4>, mut x15: simd<u32, 4>) {
+    chacha_qr4(mut x0, mut x4, mut x8, mut x12)
+    chacha_qr4(mut x1, mut x5, mut x9, mut x13)
+    chacha_qr4(mut x2, mut x6, mut x10, mut x14)
+    chacha_qr4(mut x3, mut x7, mut x11, mut x15)
+    chacha_qr4(mut x0, mut x5, mut x10, mut x15)
+    chacha_qr4(mut x1, mut x6, mut x11, mut x12)
+    chacha_qr4(mut x2, mut x7, mut x8, mut x13)
+    chacha_qr4(mut x3, mut x4, mut x9, mut x14)
+}
+
+@overflow(wrap)
+priv fn chacha_bulk4(key: [u8; 32], counter: u32, nonce: [u8; 12], mut buf: [u8], at: u64) {
+    let w0 = std.simd.u32x4.splat(CHACHA_SIGMA[0])
+    let w1 = std.simd.u32x4.splat(CHACHA_SIGMA[1])
+    let w2 = std.simd.u32x4.splat(CHACHA_SIGMA[2])
+    let w3 = std.simd.u32x4.splat(CHACHA_SIGMA[3])
+    let w4 = std.simd.u32x4.splat(std.bytes.load_u32_le(key, 0))
+    let w5 = std.simd.u32x4.splat(std.bytes.load_u32_le(key, 4))
+    let w6 = std.simd.u32x4.splat(std.bytes.load_u32_le(key, 8))
+    let w7 = std.simd.u32x4.splat(std.bytes.load_u32_le(key, 12))
+    let w8 = std.simd.u32x4.splat(std.bytes.load_u32_le(key, 16))
+    let w9 = std.simd.u32x4.splat(std.bytes.load_u32_le(key, 20))
+    let w10 = std.simd.u32x4.splat(std.bytes.load_u32_le(key, 24))
+    let w11 = std.simd.u32x4.splat(std.bytes.load_u32_le(key, 28))
+    let w12 = std.simd.u32x4.splat(counter) + std.simd.u32x4.from_array([0u32, 1u32, 2u32, 3u32])
+    let w13 = std.simd.u32x4.splat(std.bytes.load_u32_le(nonce, 0))
+    let w14 = std.simd.u32x4.splat(std.bytes.load_u32_le(nonce, 4))
+    let w15 = std.simd.u32x4.splat(std.bytes.load_u32_le(nonce, 8))
+    let x0 = w0
+    let x1 = w1
+    let x2 = w2
+    let x3 = w3
+    let x4 = w4
+    let x5 = w5
+    let x6 = w6
+    let x7 = w7
+    let x8 = w8
+    let x9 = w9
+    let x10 = w10
+    let x11 = w11
+    let x12 = w12
+    let x13 = w13
+    let x14 = w14
+    let x15 = w15
+    for _ in 0..5 {
+        chacha_bulk4_double(mut x0, mut x1, mut x2, mut x3, mut x4, mut x5, mut x6, mut x7, mut x8, mut x9, mut x10, mut x11, mut x12, mut x13, mut x14, mut x15)
+        chacha_bulk4_double(mut x0, mut x1, mut x2, mut x3, mut x4, mut x5, mut x6, mut x7, mut x8, mut x9, mut x10, mut x11, mut x12, mut x13, mut x14, mut x15)
+    }
+    chacha_store4(x0 + w0, x1 + w1, x2 + w2, x3 + w3, mut buf, at + 0u64)
+    chacha_store4(x4 + w4, x5 + w5, x6 + w6, x7 + w7, mut buf, at + 16u64)
+    chacha_store4(x8 + w8, x9 + w9, x10 + w10, x11 + w11, mut buf, at + 32u64)
+    chacha_store4(x12 + w12, x13 + w13, x14 + w14, x15 + w15, mut buf, at + 48u64)
+}
+
+priv fn chacha_limit(counter: u32, n: u64) -> () fails { signet.Error } {
+    let blocks = (n >> 6) + (((n & 63u64) + 63u64) >> 6)
+    if blocks > 0xffff_ffffu64 - counter.to_u64() + 1u64 { fail signet.Error.LimitExceeded }
+}
+
+@overflow(wrap)
+priv fn chacha_apply(key: [u8; 32], initial: u32, nonce: [u8; 12], mut buf: [u8]) {
+    let at = 0u64
+    let ctr = initial
+    while buf.len() - at >= 576u64 {
+        let block = chacha_bulk8(key, ctr, nonce, mut buf, at, ctr + 8u32)
+        for i in 0..4 {
+            let pos = at + 512u64 + (i << 4)
+            std.simd.u32x4.store(std.simd.u32x4.load(buf, pos) ^ std.simd.u32x4.load(block, i << 4), mut buf, pos)
+        }
+        signet.wipe(mut block)
+        ctr += 9u32
+        at += 576u64
+    }
+    if buf.len() - at >= 512u64 {
+        chacha_bulk4(key, ctr, nonce, mut buf, at)
+        chacha_bulk4(key, ctr + 4u32, nonce, mut buf, at + 256u64)
+        ctr += 8u32
+        at += 512u64
+    }
+    if buf.len() - at >= 256u64 {
+        chacha_bulk4(key, ctr, nonce, mut buf, at)
+        ctr += 4u32
+        at += 256u64
+    }
+    while at < buf.len() {
+        let block = chacha20_block(key, ctr, nonce)
+        let n = if buf.len() - at < 64u64 { buf.len() - at } else { 64u64 }
+        for i in 0..n { buf[at + i] ^= block[i] }
+        signet.wipe(mut block)
+        ctr += 1u32
+        at += n
+    }
+}
+
+pub fn chacha20_poly1305_stitch_helper(key: [u8; 32], nonce: [u8; 12], mut first: [u8]) -> [u8; 64] requires first.len == 512 {
+    chacha_bulk8(key, 1u32, nonce, mut first, 0u64, 0u32)
+}
+
+pub fn chacha20_xor(key: [u8; 32], counter: u32, nonce: [u8; 12], src: [u8], mut dst: [u8]) -> () fails { signet.Error } {
+    chacha_limit(counter, src.len())?
+    if dst.len() < src.len() { fail signet.Error.BufferTooSmall { required: src.len() } }
+    for i in 0..src.len() { dst[i] = src[i] }
+    chacha_apply(key, counter, nonce, mut dst[0..src.len()])
+}
+
+pub fn chacha20_xor_in_place(key: [u8; 32], counter: u32, nonce: [u8; 12], mut buf: [u8]) -> () fails { signet.Error } {
+    chacha_limit(counter, buf.len())?
+    chacha_apply(key, counter, nonce, mut buf)
+}
+
+pub fn xchacha20_xor(key: [u8; 32], counter: u32, nonce: [u8; 24], src: [u8], mut dst: [u8]) -> () fails { signet.Error } {
+    let head = [0u8; 16]
+    let subnonce = [0u8; 12]
+    for i in 0..16 { head[i] = nonce[i] }
+    for i in 0..8 { subnonce[4u64 + i] = nonce[16u64 + i] }
+    let subkey = signet.cipher.hchacha20(key, head)
+    let result = try chacha20_xor(subkey, counter, subnonce, src, mut dst)
+    signet.wipe(mut subkey)
+    match result { .Ok(value) => value, .Err(err) => fail err }
+}
+
+pub fn xchacha20_xor_in_place(key: [u8; 32], counter: u32, nonce: [u8; 24], mut buf: [u8]) -> () fails { signet.Error } {
+    let head = [0u8; 16]
+    let subnonce = [0u8; 12]
+    for i in 0..16 { head[i] = nonce[i] }
+    for i in 0..8 { subnonce[4u64 + i] = nonce[16u64 + i] }
+    let subkey = signet.cipher.hchacha20(key, head)
+    let result = try chacha20_xor_in_place(subkey, counter, subnonce, mut buf)
+    signet.wipe(mut subkey)
+    match result { .Ok(value) => value, .Err(err) => fail err }
+}

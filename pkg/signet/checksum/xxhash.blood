@@ -1,0 +1,178 @@
+namespace signet.checksum
+
+priv const xxh32_p1: u32 = 2654435761u32
+priv const xxh32_p2: u32 = 2246822519u32
+priv const xxh32_p3: u32 = 3266489917u32
+priv const xxh32_p4: u32 = 668265263u32
+priv const xxh32_p5: u32 = 374761393u32
+priv const xxh64_p1: u64 = 11400714785074694791u64
+priv const xxh64_p2: u64 = 14029467366897019727u64
+priv const xxh64_p3: u64 = 1609587929392839161u64
+priv const xxh64_p4: u64 = 9650029242287828579u64
+priv const xxh64_p5: u64 = 2870177450012600261u64
+
+@derive(Copy)
+pub struct Xxh32 {
+    priv seed: u32,
+    priv total: u64,
+    priv lanes: [u32; 4],
+    priv buffer: [u8; 16],
+    priv used: u64,
+}
+
+@overflow(wrap)
+pub fn Xxh32.new(seed: u32) -> Xxh32 {
+    Xxh32 { seed: seed, total: 0u64, lanes: [seed + xxh32_p1 + xxh32_p2, seed + xxh32_p2, seed, seed - xxh32_p1], buffer: [0u8; 16], used: 0u64 }
+}
+
+pub fn Xxh32.reset(mut h: Xxh32, seed: u32) { h = Xxh32.new(seed) }
+
+@overflow(wrap)
+priv fn xxh32_round(acc: u32, input: u32) -> u32 {
+    (acc + input * xxh32_p2).rotate_left(13u32) * xxh32_p1
+}
+
+priv fn xxh32_stripe(mut lanes: [u32], data: [u8], pos: u64) {
+    for i in 0..4u64 { lanes[i] = xxh32_round(lanes[i], std.bytes.load_u32_le(data, pos + i * 4u64)) }
+}
+
+@overflow(wrap)
+pub fn Xxh32.update(mut h: Xxh32, data: [u8]) {
+    h.total = h.total + data.len()
+    let pos = 0u64
+    if h.used > 0u64 {
+        while h.used < 16u64 && pos < data.len() {
+            h.buffer[h.used] = data[pos]
+            h.used += 1u64
+            pos += 1u64
+        }
+        if h.used == 16u64 {
+            xxh32_stripe(mut h.lanes, h.buffer, 0u64)
+            h.used = 0u64
+        }
+    }
+    while data.len() - pos >= 16u64 {
+        xxh32_stripe(mut h.lanes, data, pos)
+        pos += 16u64
+    }
+    while pos < data.len() {
+        h.buffer[h.used] = data[pos]
+        h.used += 1u64
+        pos += 1u64
+    }
+}
+
+@overflow(wrap)
+pub fn Xxh32.finalize(h: Xxh32) -> u32 {
+    let acc = h.seed + xxh32_p5
+    if h.total >= 16u64 {
+        acc = h.lanes[0].rotate_left(1u32) + h.lanes[1].rotate_left(7u32) + h.lanes[2].rotate_left(12u32) + h.lanes[3].rotate_left(18u32)
+    }
+    acc += h.total.to_u32()
+    let pos = 0u64
+    while h.used - pos >= 4u64 {
+        acc = (acc + std.bytes.load_u32_le(h.buffer, pos) * xxh32_p3).rotate_left(17u32) * xxh32_p4
+        pos += 4u64
+    }
+    while pos < h.used {
+        acc = (acc + h.buffer[pos].to_u32() * xxh32_p5).rotate_left(11u32) * xxh32_p1
+        pos += 1u64
+    }
+    acc ^= acc >> 15
+    acc *= xxh32_p2
+    acc ^= acc >> 13
+    acc *= xxh32_p3
+    acc ^= acc >> 16
+    acc
+}
+
+pub fn xxh32(data: [u8], seed: u32) -> u32 {
+    let h = Xxh32.new(seed)
+    h.update(data)
+    h.finalize()
+}
+
+pub struct Xxh64 {
+    priv seed: u64,
+    priv total: u64,
+    priv lanes: [u64; 4],
+    priv buffer: [u8; 32],
+    priv used: u64,
+}
+
+@overflow(wrap)
+pub fn Xxh64.new(seed: u64) -> Xxh64 {
+    Xxh64 { seed: seed, total: 0u64, lanes: [seed + xxh64_p1 + xxh64_p2, seed + xxh64_p2, seed, seed - xxh64_p1], buffer: [0u8; 32], used: 0u64 }
+}
+
+pub fn Xxh64.reset(mut h: Xxh64, seed: u64) { h = Xxh64.new(seed) }
+
+@overflow(wrap)
+priv fn xxh64_round(acc: u64, input: u64) -> u64 {
+    (acc + input * xxh64_p2).rotate_left(31u64) * xxh64_p1
+}
+
+priv fn xxh64_stripe(mut lanes: [u64], data: [u8], pos: u64) {
+    for i in 0..4u64 { lanes[i] = xxh64_round(lanes[i], std.bytes.load_u64_le(data, pos + i * 8u64)) }
+}
+
+@overflow(wrap)
+pub fn Xxh64.update(mut h: Xxh64, data: [u8]) {
+    h.total = h.total + data.len()
+    let pos = 0u64
+    if h.used > 0u64 {
+        while h.used < 32u64 && pos < data.len() {
+            h.buffer[h.used] = data[pos]
+            h.used += 1u64
+            pos += 1u64
+        }
+        if h.used == 32u64 {
+            xxh64_stripe(mut h.lanes, h.buffer, 0u64)
+            h.used = 0u64
+        }
+    }
+    while data.len() - pos >= 32u64 {
+        xxh64_stripe(mut h.lanes, data, pos)
+        pos += 32u64
+    }
+    while pos < data.len() {
+        h.buffer[h.used] = data[pos]
+        h.used += 1u64
+        pos += 1u64
+    }
+}
+
+@overflow(wrap)
+pub fn Xxh64.finalize(h: Xxh64) -> u64 {
+    let acc = h.seed + xxh64_p5
+    if h.total >= 32u64 {
+        acc = h.lanes[0].rotate_left(1u64) + h.lanes[1].rotate_left(7u64) + h.lanes[2].rotate_left(12u64) + h.lanes[3].rotate_left(18u64)
+        for i in 0..4u64 { acc = (acc ^ xxh64_round(0u64, h.lanes[i])) * xxh64_p1 + xxh64_p4 }
+    }
+    acc += h.total
+    let pos = 0u64
+    while h.used - pos >= 8u64 {
+        acc = (acc ^ xxh64_round(0u64, std.bytes.load_u64_le(h.buffer, pos))).rotate_left(27u64) * xxh64_p1 + xxh64_p4
+        pos += 8u64
+    }
+    if h.used - pos >= 4u64 {
+        acc = (acc ^ (std.bytes.load_u32_le(h.buffer, pos).to_u64() * xxh64_p1)).rotate_left(23u64) * xxh64_p2 + xxh64_p3
+        pos += 4u64
+    }
+    while pos < h.used {
+        acc = (acc ^ (h.buffer[pos].to_u64() * xxh64_p5)).rotate_left(11u64) * xxh64_p1
+        pos += 1u64
+    }
+    acc ^= acc >> 33
+    acc *= xxh64_p2
+    acc ^= acc >> 29
+    acc *= xxh64_p3
+    acc ^= acc >> 32
+    acc
+}
+
+pub fn xxh64(data: [u8], seed: u64) -> u64 {
+    let h = Xxh64.new(seed)
+    h.update(data)
+    h.finalize()
+}

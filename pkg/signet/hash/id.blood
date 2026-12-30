@@ -1,0 +1,263 @@
+namespace signet.hash
+
+/// Algorithm identifier for monomorphic digest dispatch (used by RSA-PSS, RSA-OAEP, PKIX, and agile callers).
+@derive(Copy, Eq, Show)
+pub enum Algorithm {
+    Sha224
+    Sha256
+    Sha384
+    Sha512
+    Sha512_256
+    Sha3_224
+    Sha3_256
+    Sha3_384
+    Sha3_512
+    Keccak256
+    Blake2b256
+    Blake2b512
+    Blake2s256
+    Blake3
+}
+
+pub fn Algorithm.output_len(alg: Algorithm) -> u64 {
+    match alg {
+        .Sha224 | .Sha3_224 => 28u64
+        .Sha256 | .Sha512_256 | .Sha3_256 | .Keccak256 | .Blake2b256 | .Blake2s256 | .Blake3 => 32u64
+        .Sha384 | .Sha3_384 => 48u64
+        .Sha512 | .Sha3_512 | .Blake2b512 => 64u64
+    }
+}
+
+pub fn Algorithm.block_len(alg: Algorithm) -> u64 {
+    match alg {
+        .Sha224 | .Sha256 | .Blake2s256 | .Blake3 => 64u64
+        .Sha384 | .Sha512 | .Sha512_256 | .Blake2b256 | .Blake2b512 => 128u64
+        .Sha3_224 => 144u64
+        .Sha3_256 | .Keccak256 => 136u64
+        .Sha3_384 => 104u64
+        .Sha3_512 => 72u64
+    }
+}
+
+/// Computes `alg(data)` into the first `alg.output_len()` bytes of `out`, returning the digest length.
+pub fn digest_into(alg: Algorithm, data: [u8], mut out: [u8]) -> u64 fails { signet.Error } {
+    let need = alg.output_len()
+    if out.len() < need { fail signet.Error.BufferTooSmall { required: need } }
+    match alg {
+        .Sha224 => {
+            let d = sha224(data)
+            for i in 0..28u64 { out[i] = d[i] }
+        }
+        .Sha256 => {
+            let d = sha256(data)
+            for i in 0..32u64 { out[i] = d[i] }
+        }
+        .Sha384 => {
+            let d = sha384(data)
+            for i in 0..48u64 { out[i] = d[i] }
+        }
+        .Sha512 => {
+            let d = sha512(data)
+            for i in 0..64u64 { out[i] = d[i] }
+        }
+        .Sha512_256 => {
+            let d = sha512_256(data)
+            for i in 0..32u64 { out[i] = d[i] }
+        }
+        .Sha3_224 => {
+            let d = sha3_224(data)
+            for i in 0..28u64 { out[i] = d[i] }
+        }
+        .Sha3_256 => {
+            let d = sha3_256(data)
+            for i in 0..32u64 { out[i] = d[i] }
+        }
+        .Sha3_384 => {
+            let d = sha3_384(data)
+            for i in 0..48u64 { out[i] = d[i] }
+        }
+        .Sha3_512 => {
+            let d = sha3_512(data)
+            for i in 0..64u64 { out[i] = d[i] }
+        }
+        .Keccak256 => {
+            let d = keccak256(data)
+            for i in 0..32u64 { out[i] = d[i] }
+        }
+        .Blake2b256 => {
+            let d = blake2b256(data)
+            for i in 0..32u64 { out[i] = d[i] }
+        }
+        .Blake2b512 => {
+            let d = blake2b512(data)
+            for i in 0..64u64 { out[i] = d[i] }
+        }
+        .Blake2s256 => {
+            let d = blake2s256(data)
+            for i in 0..32u64 { out[i] = d[i] }
+        }
+        .Blake3 => {
+            let d = blake3(data)
+            for i in 0..32u64 { out[i] = d[i] }
+        }
+    }
+    need
+}
+
+/// Computes `alg(a || b)` into `out[0..alg.output_len()]` without allocating a concatenation buffer.
+pub fn digest_pair_into(alg: Algorithm, a: [u8], b: [u8], mut out: [u8]) -> u64 fails { signet.Error } {
+    let need = alg.output_len()
+    if out.len() < need { fail signet.Error.BufferTooSmall { required: need } }
+    match alg {
+        .Sha224 => {
+            let h = Sha224.new(); h.update(a); h.update(b)
+            let d = h.finalize(); h.wipe()
+            for i in 0..28u64 { out[i] = d[i] }
+        }
+        .Sha256 => {
+            let h = Sha256.new(); h.update(a); h.update(b)
+            let d = h.finalize(); h.wipe()
+            for i in 0..32u64 { out[i] = d[i] }
+        }
+        .Sha384 => {
+            let h = Sha384.new(); h.update(a); h.update(b)
+            let d = h.finalize(); h.wipe()
+            for i in 0..48u64 { out[i] = d[i] }
+        }
+        .Sha512 => {
+            let h = Sha512.new(); h.update(a); h.update(b)
+            let d = h.finalize(); h.wipe()
+            for i in 0..64u64 { out[i] = d[i] }
+        }
+        .Sha512_256 => {
+            let h = Sha512_256.new(); h.update(a); h.update(b)
+            let d = h.finalize(); h.wipe()
+            for i in 0..32u64 { out[i] = d[i] }
+        }
+        .Sha3_224 => {
+            let h = Sha3_224.new(); h.update(a); h.update(b)
+            let d = h.finalize(); h.wipe()
+            for i in 0..28u64 { out[i] = d[i] }
+        }
+        .Sha3_256 => {
+            let h = Sha3_256.new(); h.update(a); h.update(b)
+            let d = h.finalize(); h.wipe()
+            for i in 0..32u64 { out[i] = d[i] }
+        }
+        .Sha3_384 => {
+            let h = Sha3_384.new(); h.update(a); h.update(b)
+            let d = h.finalize(); h.wipe()
+            for i in 0..48u64 { out[i] = d[i] }
+        }
+        .Sha3_512 => {
+            let h = Sha3_512.new(); h.update(a); h.update(b)
+            let d = h.finalize(); h.wipe()
+            for i in 0..64u64 { out[i] = d[i] }
+        }
+        .Keccak256 => {
+            let h = Keccak256.new(); h.update(a); h.update(b)
+            let d = h.finalize(); h.wipe()
+            for i in 0..32u64 { out[i] = d[i] }
+        }
+        .Blake2b256 => {
+            let h = Blake2b.new256(); h.update(a); h.update(b)
+            let d = h.finalize256(); h.wipe()
+            for i in 0..32u64 { out[i] = d[i] }
+        }
+        .Blake2b512 => {
+            let h = Blake2b.new512(); h.update(a); h.update(b)
+            let d = h.finalize512(); h.wipe()
+            for i in 0..64u64 { out[i] = d[i] }
+        }
+        .Blake2s256 => {
+            let h = Blake2s.new256(); h.update(a); h.update(b)
+            let d = h.finalize256(); h.wipe()
+            for i in 0..32u64 { out[i] = d[i] }
+        }
+        .Blake3 => {
+            let h = Blake3.new(); h.update(a); h.update(b)
+            let d = h.finalize(); h.wipe()
+            for i in 0..32u64 { out[i] = d[i] }
+        }
+    }
+    need
+}
+
+/// Computes `alg(a || b || c)` into `out[0..alg.output_len()]` without allocation (ideal for RSA-PSS `H(pad8 || mHash || salt)`).
+pub fn digest_triple_into(alg: Algorithm, a: [u8], b: [u8], c: [u8], mut out: [u8]) -> u64 fails { signet.Error } {
+    let need = alg.output_len()
+    if out.len() < need { fail signet.Error.BufferTooSmall { required: need } }
+    match alg {
+        .Sha224 => {
+            let h = Sha224.new(); h.update(a); h.update(b); h.update(c)
+            let d = h.finalize(); h.wipe()
+            for i in 0..28u64 { out[i] = d[i] }
+        }
+        .Sha256 => {
+            let h = Sha256.new(); h.update(a); h.update(b); h.update(c)
+            let d = h.finalize(); h.wipe()
+            for i in 0..32u64 { out[i] = d[i] }
+        }
+        .Sha384 => {
+            let h = Sha384.new(); h.update(a); h.update(b); h.update(c)
+            let d = h.finalize(); h.wipe()
+            for i in 0..48u64 { out[i] = d[i] }
+        }
+        .Sha512 => {
+            let h = Sha512.new(); h.update(a); h.update(b); h.update(c)
+            let d = h.finalize(); h.wipe()
+            for i in 0..64u64 { out[i] = d[i] }
+        }
+        .Sha512_256 => {
+            let h = Sha512_256.new(); h.update(a); h.update(b); h.update(c)
+            let d = h.finalize(); h.wipe()
+            for i in 0..32u64 { out[i] = d[i] }
+        }
+        .Sha3_224 => {
+            let h = Sha3_224.new(); h.update(a); h.update(b); h.update(c)
+            let d = h.finalize(); h.wipe()
+            for i in 0..28u64 { out[i] = d[i] }
+        }
+        .Sha3_256 => {
+            let h = Sha3_256.new(); h.update(a); h.update(b); h.update(c)
+            let d = h.finalize(); h.wipe()
+            for i in 0..32u64 { out[i] = d[i] }
+        }
+        .Sha3_384 => {
+            let h = Sha3_384.new(); h.update(a); h.update(b); h.update(c)
+            let d = h.finalize(); h.wipe()
+            for i in 0..48u64 { out[i] = d[i] }
+        }
+        .Sha3_512 => {
+            let h = Sha3_512.new(); h.update(a); h.update(b); h.update(c)
+            let d = h.finalize(); h.wipe()
+            for i in 0..64u64 { out[i] = d[i] }
+        }
+        .Keccak256 => {
+            let h = Keccak256.new(); h.update(a); h.update(b); h.update(c)
+            let d = h.finalize(); h.wipe()
+            for i in 0..32u64 { out[i] = d[i] }
+        }
+        .Blake2b256 => {
+            let h = Blake2b.new256(); h.update(a); h.update(b); h.update(c)
+            let d = h.finalize256(); h.wipe()
+            for i in 0..32u64 { out[i] = d[i] }
+        }
+        .Blake2b512 => {
+            let h = Blake2b.new512(); h.update(a); h.update(b); h.update(c)
+            let d = h.finalize512(); h.wipe()
+            for i in 0..64u64 { out[i] = d[i] }
+        }
+        .Blake2s256 => {
+            let h = Blake2s.new256(); h.update(a); h.update(b); h.update(c)
+            let d = h.finalize256(); h.wipe()
+            for i in 0..32u64 { out[i] = d[i] }
+        }
+        .Blake3 => {
+            let h = Blake3.new(); h.update(a); h.update(b); h.update(c)
+            let d = h.finalize(); h.wipe()
+            for i in 0..32u64 { out[i] = d[i] }
+        }
+    }
+    need
+}

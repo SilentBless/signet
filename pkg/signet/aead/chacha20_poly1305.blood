@@ -1,0 +1,81 @@
+namespace signet.aead
+
+priv fn chacha_auth_start(mut block: [u8; 64], aad: [u8]) -> signet.mac.Poly1305 {
+    let otk = [0u8; 32]
+    for i in 0..32 { otk[i] = block[i] }
+    let p = signet.mac.Poly1305.new(otk)
+    signet.wipe(mut otk)
+    signet.wipe(mut block)
+    let zero = [0u8; 16]
+    p.update(aad)
+    p.update(zero[0..((16u64 - (aad.len() & 15u64)) & 15u64)])
+    p
+}
+
+priv fn chacha_auth_end(mut p: signet.mac.Poly1305, aad_len: u64, ct_len: u64) -> signet.Tag16 {
+    let zero = [0u8; 16]
+    p.update(zero[0..((16u64 - (ct_len & 15u64)) & 15u64)])
+    let lengths = [0u8; 16]
+    std.bytes.store_u64_le_slice(mut lengths, 0, aad_len)
+    std.bytes.store_u64_le_slice(mut lengths, 8, ct_len)
+    p.update(lengths)
+    p.finalize()
+}
+
+priv fn chacha_auth(key: [u8; 32], nonce: [u8; 12], aad: [u8], ct: [u8]) -> signet.Tag16 {
+    let block = signet.cipher.chacha20_block(key, 0u32, nonce)
+    let p = chacha_auth_start(mut block, aad)
+    p.update(ct)
+    chacha_auth_end(mut p, aad.len(), ct.len())
+}
+
+priv fn chacha_aead_limit(n: u64) -> () fails { signet.Error } {
+    if n > 0xffffffffu64 * 64u64 { fail signet.Error.LimitExceeded }
+}
+
+pub fn chacha20_poly1305_seal(key: [u8; 32], nonce: [u8; 12], aad: [u8], plain: [u8], mut ct_out: [u8]) -> signet.Tag16 fails { signet.Error } {
+    chacha_aead_limit(plain.len())?
+    if ct_out.len() < plain.len() { fail signet.Error.BufferTooSmall { required: plain.len() } }
+    for i in 0..plain.len() { ct_out[i] = plain[i] }
+    chacha20_poly1305_seal_in_place(key, nonce, aad, mut ct_out[0..plain.len()])?
+}
+
+pub fn chacha20_poly1305_seal_in_place(key: [u8; 32], nonce: [u8; 12], aad: [u8], mut buf: [u8]) -> signet.Tag16 fails { signet.Error } {
+    chacha_aead_limit(buf.len())?
+    let block = if buf.len() >= 512u64 {
+        signet.cipher.chacha20_poly1305_stitch_helper(key, nonce, mut buf[0..512])
+    } else { signet.cipher.chacha20_block(key, 0u32, nonce) }
+    let p = chacha_auth_start(mut block, aad)
+    let at = if buf.len() >= 512u64 { 512u64 } else { 0u64 }
+    let chunk = 0u64
+    while chunk < buf.len() {
+        let n = if buf.len() - chunk > 4096u64 { 4096u64 } else { buf.len() - chunk }
+        let end = chunk + n
+        signet.cipher.chacha20_xor_in_place(key, 1u32 + (at >> 6).to_u32(), nonce, mut buf[at..end])?
+        p.update(buf[chunk..end])
+        at = end
+        chunk = end
+    }
+    chacha_auth_end(mut p, aad.len(), buf.len())
+}
+
+pub fn chacha20_poly1305_open(key: [u8; 32], nonce: [u8; 12], aad: [u8], ct: [u8], tag: [u8; 16], mut plain_out: [u8]) -> () fails { signet.Error } {
+    chacha_aead_limit(ct.len())?
+    if plain_out.len() < ct.len() { fail signet.Error.BufferTooSmall { required: ct.len() } }
+    let expected = chacha_auth(key, nonce, aad, ct)
+    if !signet.ct.eq16(expected.to_bytes(), tag) {
+        signet.wipe(mut plain_out)
+        fail signet.Error.AuthFailed
+    }
+    signet.cipher.chacha20_xor(key, 1u32, nonce, ct, mut plain_out)?
+}
+
+pub fn chacha20_poly1305_open_in_place(key: [u8; 32], nonce: [u8; 12], aad: [u8], mut buf: [u8], tag: [u8; 16]) -> () fails { signet.Error } {
+    chacha_aead_limit(buf.len())?
+    let expected = chacha_auth(key, nonce, aad, buf)
+    if !signet.ct.eq16(expected.to_bytes(), tag) {
+        signet.wipe(mut buf)
+        fail signet.Error.AuthFailed
+    }
+    signet.cipher.chacha20_xor_in_place(key, 1u32, nonce, mut buf)?
+}

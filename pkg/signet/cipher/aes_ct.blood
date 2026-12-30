@@ -1,0 +1,649 @@
+namespace signet.cipher
+
+// Boyar and Peralta, A depth-16 circuit for the AES S-box (IACR 2011/332).
+// q[0] holds the least significant bits. Circuit inputs and outputs number from the MSB.
+@inline(always)
+priv fn aes_sbox16(q: [simd<u64, 4>; 8]) -> [simd<u64, 4>; 8] {
+    let x0 = q[7]
+    let x1 = q[6]
+    let x2 = q[5]
+    let x3 = q[4]
+    let x4 = q[3]
+    let x5 = q[2]
+    let x6 = q[1]
+    let x7 = q[0]
+    let y14 = x3 ^ x5
+    let y13 = x0 ^ x6
+    let y9 = x0 ^ x3
+    let y8 = x0 ^ x5
+    let t0 = x1 ^ x2
+    let y1 = t0 ^ x7
+    let y4 = y1 ^ x3
+    let y12 = y13 ^ y14
+    let y2 = y1 ^ x0
+    let y5 = y1 ^ x6
+    let y3 = y5 ^ y8
+    let t1 = x4 ^ y12
+    let y15 = t1 ^ x5
+    let y20 = t1 ^ x1
+    let y6 = y15 ^ x7
+    let y10 = y15 ^ t0
+    let y11 = y20 ^ y9
+    let y7 = x7 ^ y11
+    let y17 = y10 ^ y11
+    let y19 = y10 ^ y8
+    let y16 = t0 ^ y11
+    let y21 = y13 ^ y16
+    let y18 = x0 ^ y16
+
+    let t2 = y12 & y15
+    let t3 = y3 & y6
+    let t4 = t3 ^ t2
+    let t5 = y4 & x7
+    let t6 = t5 ^ t2
+    let t7 = y13 & y16
+    let t8 = y5 & y1
+    let t9 = t8 ^ t7
+    let t10 = y2 & y7
+    let t11 = t10 ^ t7
+    let t12 = y9 & y11
+    let t13 = y14 & y17
+    let t14 = t13 ^ t12
+    let t15 = y8 & y10
+    let t16 = t15 ^ t12
+    let t17 = t4 ^ t14
+    let t18 = t6 ^ t16
+    let t19 = t9 ^ t14
+    let t20 = t11 ^ t16
+    let t21 = t17 ^ y20
+    let t22 = t18 ^ y19
+    let t23 = t19 ^ y21
+    let t24 = t20 ^ y18
+    let t25 = t21 ^ t22
+    let t26 = t21 & t23
+    let t27 = t24 ^ t26
+    let t28 = t25 & t27
+    let t29 = t28 ^ t22
+    let t30 = t23 ^ t24
+    let t31 = t22 ^ t26
+    let t32 = t31 & t30
+    let t33 = t32 ^ t24
+    let t34 = t23 ^ t33
+    let t35 = t27 ^ t33
+    let t36 = t24 & t35
+    let t37 = t36 ^ t34
+    let t38 = t27 ^ t36
+    let t39 = t29 & t38
+    let t40 = t25 ^ t39
+    let t41 = t40 ^ t37
+    let t42 = t29 ^ t33
+    let t43 = t29 ^ t40
+    let t44 = t33 ^ t37
+    let t45 = t42 ^ t41
+    let z0 = t44 & y15
+    let z1 = t37 & y6
+    let z2 = t33 & x7
+    let z3 = t43 & y16
+    let z4 = t40 & y1
+    let z5 = t29 & y7
+    let z6 = t42 & y11
+    let z7 = t45 & y17
+    let z8 = t41 & y10
+    let z9 = t44 & y12
+    let z10 = t37 & y3
+    let z11 = t33 & y4
+    let z12 = t43 & y13
+    let z13 = t40 & y5
+    let z14 = t29 & y2
+    let z15 = t42 & y9
+    let z16 = t45 & y14
+    let z17 = t41 & y8
+
+    let t46 = z15 ^ z16
+    let t47 = z10 ^ z11
+    let t48 = z5 ^ z13
+    let t49 = z9 ^ z10
+    let t50 = z2 ^ z12
+    let t51 = z2 ^ z5
+    let t52 = z7 ^ z8
+    let t53 = z0 ^ z3
+    let t54 = z6 ^ z7
+    let t55 = z16 ^ z17
+    let t56 = z12 ^ t48
+    let t57 = t50 ^ t53
+    let t58 = z4 ^ t46
+    let t59 = z3 ^ t54
+    let t60 = t46 ^ t57
+    let t61 = z14 ^ t57
+    let t62 = t52 ^ t58
+    let t63 = t49 ^ t58
+    let t64 = z4 ^ t59
+    let t65 = t61 ^ t62
+    let t66 = z1 ^ t63
+    let s0 = t59 ^ t63
+    let s6 = t56 ^ ~t62
+    let s7 = t48 ^ ~t60
+    let t67 = t64 ^ t65
+    let s3 = t53 ^ t66
+    let s4 = t51 ^ t66
+    let s5 = t47 ^ t65
+    let s1 = t64 ^ ~s3
+    let s2 = t55 ^ ~t67
+    [s7, s6, s5, s4, s3, s2, s1, s0]
+}
+
+@inline(always)
+priv fn aes_sbox(q: [u64; 8]) -> [u64; 8] {
+    let v = aes_sbox16([
+        std.simd.u64x4.splat(q[0]), std.simd.u64x4.splat(q[1]),
+        std.simd.u64x4.splat(q[2]), std.simd.u64x4.splat(q[3]),
+        std.simd.u64x4.splat(q[4]), std.simd.u64x4.splat(q[5]),
+        std.simd.u64x4.splat(q[6]), std.simd.u64x4.splat(q[7]),
+    ])
+    [std.simd.u64x4.lane(v[0], 0u64), std.simd.u64x4.lane(v[1], 0u64),
+     std.simd.u64x4.lane(v[2], 0u64), std.simd.u64x4.lane(v[3], 0u64),
+     std.simd.u64x4.lane(v[4], 0u64), std.simd.u64x4.lane(v[5], 0u64),
+     std.simd.u64x4.lane(v[6], 0u64), std.simd.u64x4.lane(v[7], 0u64)]
+}
+
+@inline(always)
+priv fn aes_inverse_affine(q: [u64; 8]) -> [u64; 8] {
+    [~(q[7] ^ q[5] ^ q[2]), q[0] ^ q[6] ^ q[3], ~(q[1] ^ q[7] ^ q[4]), q[2] ^ q[0] ^ q[5],
+     q[3] ^ q[1] ^ q[6], q[4] ^ q[2] ^ q[7], q[5] ^ q[3] ^ q[0], q[6] ^ q[4] ^ q[1]]
+}
+
+@inline(always)
+priv fn aes_transpose8(x: u64) -> u64 {
+    let t = (x ^ (x >> 7)) & 0x00aa00aa00aa00aau64
+    let y = x ^ t ^ (t << 7)
+    t = (y ^ (y >> 14)) & 0x0000cccc0000ccccu64
+    y ^= t ^ (t << 14)
+    t = (y ^ (y >> 28)) & 0x00000000f0f0f0f0u64
+    y ^ t ^ (t << 28)
+}
+
+priv fn aes_pack(src: [u8]) -> [u64; 8] {
+    let q = [0u64; 8]
+    for i in 0..(src.len() >> 3) {
+        let t = aes_transpose8(std.bytes.load_u64_le(src, i * 8u64))
+        for k in 0..8 { q[k] |= ((t >> (k * 8u64)) & 255u64) << (i * 8u64) }
+    }
+    q
+}
+
+priv fn aes_unpack(q: [u64; 8], mut dst: [u8]) {
+    for i in 0..(dst.len() >> 3) {
+        let t = 0u64
+        for k in 0..8 { t |= ((q[k] >> (i * 8u64)) & 255u64) << (k * 8u64) }
+        std.bytes.store_u64_le_slice(mut dst, i * 8u64, aes_transpose8(t))
+    }
+}
+
+@inline(always)
+priv fn aes_xtime(q: [u64; 8]) -> [u64; 8] {
+    [q[7], q[0] ^ q[7], q[1], q[2] ^ q[7], q[3] ^ q[7], q[4], q[5], q[6]]
+}
+
+@inline(always)
+priv fn aes_column_next(x: u64) -> u64 {
+    ((x & 0xeeeeeeeeeeeeeeeeu64) >> 1) | ((x & 0x1111111111111111u64) << 3)
+}
+
+@inline(always)
+priv fn aes_column_opposite(x: u64) -> u64 {
+    ((x & 0xccccccccccccccccu64) >> 2) | ((x & 0x3333333333333333u64) << 2)
+}
+
+@inline
+priv fn aes_mix_columns(q: [u64; 8]) -> [u64; 8] {
+    let pair = [0u64; 8]
+    for k in 0..8 { pair[k] = q[k] ^ aes_column_next(q[k]) }
+    let mixed = aes_xtime(pair)
+    for k in 0..8 { mixed[k] ^= q[k] ^ pair[k] ^ aes_column_opposite(pair[k]) }
+    mixed
+}
+
+@inline
+priv fn aes_inverse_mix_columns(q: [u64; 8]) -> [u64; 8] {
+    let pair = [0u64; 8]
+    for k in 0..8 { pair[k] = q[k] ^ aes_column_opposite(q[k]) }
+    let corrected = aes_xtime(aes_xtime(pair))
+    for k in 0..8 { corrected[k] ^= q[k] }
+    aes_mix_columns(corrected)
+}
+
+@inline
+priv fn aes_shift_rows(q: [u64; 8], inverse: bool) -> [u64; 8] {
+    let out = [0u64; 8]
+    for k in 0..8 {
+        let p = q[k]
+        let fixed = (p & 0x1111111111111111u64) | ((p & 0x4400440044004400u64) >> 8) | ((p & 0x0044004400440044u64) << 8)
+        if inverse {
+            out[k] = fixed | ((p & 0x0222022202220222u64) << 4) | ((p & 0x2000200020002000u64) >> 12)
+                | ((p & 0x8880888088808880u64) >> 4) | ((p & 0x0008000800080008u64) << 12)
+        } else {
+            out[k] = fixed | ((p & 0x2220222022202220u64) >> 4) | ((p & 0x0002000200020002u64) << 12)
+                | ((p & 0x0888088808880888u64) << 4) | ((p & 0x8000800080008000u64) >> 12)
+        }
+    }
+    out
+}
+
+@inline(always)
+priv fn aes_add_round_key(mut q: [u64; 8], keys: [u64], r: u64) {
+    for k in 0..8 { q[k] ^= keys[r * 8u64 + k] }
+}
+
+priv fn aes_encrypt(keys: [u64], rounds: u64, src: [u8], mut dst: [u8]) {
+    let q = aes_pack(src)
+    aes_add_round_key(mut q, keys, 0u64)
+    for r in 1..rounds {
+        q = aes_mix_columns(aes_shift_rows(aes_sbox(q), false))
+        aes_add_round_key(mut q, keys, r)
+    }
+    q = aes_shift_rows(aes_sbox(q), false)
+    aes_add_round_key(mut q, keys, rounds)
+    aes_unpack(q, mut dst)
+    signet.wipe_u64(mut q)
+}
+
+// Transpose eight byte positions across the eight packed words in each lane.
+@inline(always)
+@overflow(wrap)
+priv fn aes_swap16(mut q: [simd<u64, 4>; 8], a: u64, b: u64, mask: u64, shift: u64) {
+    let t = ((q[a] >> shift) ^ q[b]) & std.simd.u64x4.splat(mask)
+    q[a] ^= t << shift
+    q[b] ^= t
+}
+
+@inline(always)
+priv fn aes_transpose16(mut q: [simd<u64, 4>; 8]) {
+    aes_swap16(mut q, 0u64, 1u64, 0x00ff00ff00ff00ffu64, 8u64)
+    aes_swap16(mut q, 2u64, 3u64, 0x00ff00ff00ff00ffu64, 8u64)
+    aes_swap16(mut q, 4u64, 5u64, 0x00ff00ff00ff00ffu64, 8u64)
+    aes_swap16(mut q, 6u64, 7u64, 0x00ff00ff00ff00ffu64, 8u64)
+    aes_swap16(mut q, 0u64, 2u64, 0x0000ffff0000ffffu64, 16u64)
+    aes_swap16(mut q, 1u64, 3u64, 0x0000ffff0000ffffu64, 16u64)
+    aes_swap16(mut q, 4u64, 6u64, 0x0000ffff0000ffffu64, 16u64)
+    aes_swap16(mut q, 5u64, 7u64, 0x0000ffff0000ffffu64, 16u64)
+    aes_swap16(mut q, 0u64, 4u64, 0x00000000ffffffffu64, 32u64)
+    aes_swap16(mut q, 1u64, 5u64, 0x00000000ffffffffu64, 32u64)
+    aes_swap16(mut q, 2u64, 6u64, 0x00000000ffffffffu64, 32u64)
+    aes_swap16(mut q, 3u64, 7u64, 0x00000000ffffffffu64, 32u64)
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn aes_transpose8x4(x: simd<u64, 4>) -> simd<u64, 4> {
+    let t = (x ^ (x >> 7u64)) & std.simd.u64x4.splat(0x00aa00aa00aa00aau64)
+    let y = x ^ t ^ (t << 7u64)
+    t = (y ^ (y >> 14u64)) & std.simd.u64x4.splat(0x0000cccc0000ccccu64)
+    y ^= t ^ (t << 14u64)
+    t = (y ^ (y >> 28u64)) & std.simd.u64x4.splat(0x00000000f0f0f0f0u64)
+    y ^ t ^ (t << 28u64)
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn aes_permute16(x: simd<u64, 4>, mask: u64, shift: u64) -> simd<u64, 4> {
+    let t = (x ^ (x >> shift)) & std.simd.u64x4.splat(mask)
+    x ^ t ^ (t << shift)
+}
+
+// Move rows to separate 16-bit sections so MixColumns rotates each whole lane.
+@inline(always)
+priv fn aes_rows16(x: simd<u64, 4>) -> simd<u64, 4> {
+    let p = aes_permute16(x, 0x0a0a0a0a0a0a0a0au64, 3u64)
+    p = aes_permute16(p, 0x00cc00cc00cc00ccu64, 6u64)
+    p = aes_permute16(p, 0x0000f0f00000f0f0u64, 12u64)
+    aes_permute16(p, 0x00000000ff00ff00u64, 24u64)
+}
+
+@inline(always)
+priv fn aes_columns16(x: simd<u64, 4>) -> simd<u64, 4> {
+    let p = aes_permute16(x, 0x00000000ff00ff00u64, 24u64)
+    p = aes_permute16(p, 0x0000f0f00000f0f0u64, 12u64)
+    p = aes_permute16(p, 0x00cc00cc00cc00ccu64, 6u64)
+    aes_permute16(p, 0x0a0a0a0a0a0a0a0au64, 3u64)
+}
+
+@inline(always)
+priv fn aes_shift_rows16(p: simd<u64, 4>) -> simd<u64, 4> {
+    let low = aes_permute16(p, 0x5555000055550000u64, 1u64)
+    aes_permute16(low, 0x1111333322220000u64, 2u64)
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn aes_column_next16(x: simd<u64, 4>) -> simd<u64, 4> {
+    std.simd.u64x4.rotate_right(x, 16u64)
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn aes_column_opposite16(x: simd<u64, 4>) -> simd<u64, 4> {
+    std.simd.u64x4.rotate_right(x, 32u64)
+}
+
+@inline(always)
+priv fn aes_mix_columns16(mut q: [simd<u64, 4>; 8]) {
+    let p = [q[0] ^ aes_column_next16(q[0]), q[1] ^ aes_column_next16(q[1]),
+             q[2] ^ aes_column_next16(q[2]), q[3] ^ aes_column_next16(q[3]),
+             q[4] ^ aes_column_next16(q[4]), q[5] ^ aes_column_next16(q[5]),
+             q[6] ^ aes_column_next16(q[6]), q[7] ^ aes_column_next16(q[7])]
+    let xtime = [p[7], p[0] ^ p[7], p[1], p[2] ^ p[7], p[3] ^ p[7], p[4], p[5], p[6]]
+    for k in 0..8 { q[k] ^= xtime[k] ^ p[k] ^ aes_column_opposite16(p[k]) }
+}
+
+@inline(always)
+priv fn aes_add_round_key16(mut q: [simd<u64, 4>; 8], keys: [u64], r: u64) {
+    for k in 0..8 { q[k] ^= std.simd.u64x4.splat(keys[r * 8u64 + k]) }
+}
+
+@inline(never)
+priv fn aes_encrypt16(keys: [u64], rounds: u64, mut words: [u64; 32]) {
+    let q = [std.simd.u64x4.splat(0u64); 8]
+    for k in 0..8 { q[k] = aes_transpose8x4(std.simd.u64x4.load_slice(words, k * 4u64)) }
+    aes_transpose16(mut q)
+    for k in 0..8 { q[k] = aes_rows16(q[k]) }
+    aes_add_round_key16(mut q, keys, 0u64)
+    for r in 1..rounds {
+        q = aes_sbox16(q)
+        for k in 0..8 { q[k] = aes_shift_rows16(q[k]) }
+        aes_mix_columns16(mut q)
+        aes_add_round_key16(mut q, keys, r)
+    }
+    q = aes_sbox16(q)
+    for k in 0..8 { q[k] = aes_shift_rows16(q[k]) }
+    aes_add_round_key16(mut q, keys, rounds)
+    for k in 0..8 { q[k] = aes_columns16(q[k]) }
+    aes_transpose16(mut q)
+    for k in 0..8 { std.simd.u64x4.store_slice(aes_transpose8x4(q[k]), mut words, k * 4u64) }
+}
+
+priv fn aes_decrypt(keys: [u64], rounds: u64, src: [u8; 16]) -> [u8; 16] {
+    let q = aes_pack(src)
+    let r = rounds
+    aes_add_round_key(mut q, keys, r)
+    while r > 0u64 {
+        r -= 1u64
+        q = aes_inverse_affine(aes_sbox(aes_inverse_affine(aes_shift_rows(q, true))))
+        aes_add_round_key(mut q, keys, r)
+        if r > 0u64 { q = aes_inverse_mix_columns(q) }
+    }
+    let dst = [0u8; 16]
+    aes_unpack(q, mut dst)
+    signet.wipe_u64(mut q)
+    dst
+}
+
+@inline(always)
+priv fn aes_subword(word: u32) -> u32 {
+    let t = aes_transpose8(word.to_u64())
+    let q = [0u64; 8]
+    for k in 0..8 { q[k] = (t >> (k * 8u64)) & 255u64 }
+    q = aes_sbox(q)
+    t = 0u64
+    for k in 0..8 { t |= (q[k] & 255u64) << (k * 8u64) }
+    signet.wipe_u64(mut q)
+    (aes_transpose8(t) & 0xffffffffu64).to_u32()
+}
+
+@overflow(wrap)
+priv fn aes_expand(key: [u8], mut round_keys: [u64]) {
+    let words = [0u32; 60]
+    let nk = key.len() >> 2
+    let count = round_keys.len() >> 1
+    for i in 0..nk { words[i] = std.bytes.load_u32_le(key, i * 4u64) }
+    let round_constant = 1u8
+    for i in nk..count {
+        let w = words[i - 1u64]
+        let pos = i & (nk - 1u64)
+        if pos == 0u64 {
+            w = aes_subword(w.rotate_right(8u32)) ^ round_constant.to_u32()
+            round_constant = (round_constant << 1) ^ ((0u8 - (round_constant >> 7)) & 0x1bu8)
+        } else if nk == 8u64 && pos == 4u64 {
+            w = aes_subword(w)
+        }
+        words[i] = w ^ words[i - nk]
+    }
+    for r in 0..(count >> 2) {
+        let low = aes_transpose8(words[r * 4u64].to_u64() | (words[r * 4u64 + 1u64].to_u64() << 32))
+        let high = aes_transpose8(words[r * 4u64 + 2u64].to_u64() | (words[r * 4u64 + 3u64].to_u64() << 32))
+        for k in 0..8 {
+            let plane = ((low >> (k * 8u64)) & 255u64) | (((high >> (k * 8u64)) & 255u64) << 8)
+            round_keys[r * 8u64 + k] = plane * 0x0001000100010001u64
+        }
+    }
+    signet.wipe_u32(mut words)
+}
+
+/// AES block operations shared by modes that support both key sizes.
+pub trait AesBlock {
+    fn encrypt_block(c: Self, b: [u8; 16]) -> [u8; 16];
+    fn decrypt_block(c: Self, b: [u8; 16]) -> [u8; 16];
+    fn encrypt_4blocks(c: Self, b: [u8; 64]) -> [u8; 64];
+    fn ctr32_xor(c: Self, prefix: [u8; 12], initial: u32, src: [u8], mut dst: [u8]) -> () fails { signet.Error };
+    fn ctr32_xor_in_place(c: Self, prefix: [u8; 12], initial: u32, mut dst: [u8]) -> () fails { signet.Error };
+    fn wipe(mut c: Self);
+}
+
+/// RFC 8452 AES counter stream. The counter comes from the tag.
+pub trait AesSivCtr {
+    fn ctr32_le_siv_xor(c: Self, tag: [u8; 16], src: [u8], mut dst: [u8], in_place: bool) -> () fails { signet.Error };
+}
+
+@derive(Copy)
+priv enum AesCtr { Be32, Be128, Siv }
+
+@inline(always)
+@overflow(wrap)
+priv fn aes_counter_words(initial0: u64, initial1: u64, i: u64, mode: AesCtr) -> (u64, u64) {
+    match mode {
+        .Be32 => {
+            let low = (initial1 >> 32).to_u32().swap_bytes() + i.to_u32()
+            (initial0, (initial1 & 0xffffffffu64) | (low.swap_bytes().to_u64() << 32))
+        }
+        .Be128 => {
+            let (low, carry) = signet.ct.add_carry_u64(initial1.swap_bytes(), i, 0u64)
+            ((initial0.swap_bytes() + carry).swap_bytes(), low.swap_bytes())
+        }
+        .Siv => {
+            let low = initial0.to_u32() + i.to_u32()
+            ((initial0 & 0xffffffff00000000u64) | low.to_u64(), initial1 | 0x8000000000000000u64)
+        }
+    }
+}
+
+@inline(always)
+priv fn aes_ctr_block_xor(lo: u64, hi: u64, at: u64, src: [u8], mut dst: [u8], in_place: bool) {
+    let text = if in_place { std.simd.u64x2.load(dst, at) } else { std.simd.u64x2.load(src, at) }
+    std.simd.u64x2.store(text ^ std.simd.u64x2.from_array([lo, hi]), mut dst, at)
+}
+
+@inline(always)
+priv fn aes_ctr(keys: [u64], rounds: u64, initial: [u8; 16], mode: AesCtr, src: [u8], mut dst: [u8], in_place: bool) -> () fails { signet.Error } {
+    let n = if in_place { dst.len() } else { src.len() }
+    if dst.len() < n { fail signet.Error.BufferTooSmall { required: n } }
+    if !(mode is .Be128) && n > (1u64 << 36) { fail signet.Error.LimitExceeded }
+    let first = std.bytes.load_u64_le(initial, 0u64)
+    let second = std.bytes.load_u64_le(initial, 8u64)
+    let at = 0u64
+    if n >= 256u64 {
+        let keys16 = [0u64; 120]
+        for k in 0..keys.len() {
+            keys16[k] = std.simd.u64x4.lane(aes_rows16(std.simd.u64x4.splat(keys[k])), 0u64)
+        }
+        at = aes_ctr16(keys16, rounds, first, second, mode, src, mut dst, in_place, n)
+        signet.wipe_u64(mut keys16)
+    }
+    while at < n {
+        let remaining = n - at
+        let take = if remaining < 64u64 { remaining } else { 64u64 }
+        let blocks = (take + 15u64) >> 4
+        let batch = [0u8; 64]
+        for k in 0..blocks {
+            let (lo, hi) = aes_counter_words(first, second, (at >> 4) + k, mode)
+            std.bytes.store_u64_le_slice(mut batch, k * 16u64, lo)
+            std.bytes.store_u64_le_slice(mut batch, k * 16u64 + 8u64, hi)
+        }
+        let stream = [0u8; 64]
+        let end = blocks << 4
+        aes_encrypt(keys, rounds, batch[0..end], mut stream[0..end])
+        for i in 0..take {
+            let x = if in_place { dst[at + i] } else { src[at + i] }
+            dst[at + i] = x ^ stream[i]
+        }
+        signet.wipe(mut stream)
+        at += take
+    }
+}
+
+@inline(always)
+priv fn aes_ctr16(keys: [u64; 120], rounds: u64, first: u64, second: u64, mode: AesCtr, src: [u8], mut dst: [u8], in_place: bool, n: u64) -> u64 {
+    let at = 0u64
+    while n - at >= 256u64 {
+        let stream = [0u64; 32]
+        // Each SIMD lane holds four consecutive blocks. Interleave matching words.
+        for lane in 0..4 {
+            for block in 0..4 {
+                let (lo, hi) = aes_counter_words(first, second, (at >> 4) + lane * 4u64 + block, mode)
+                stream[block * 8u64 + lane] = lo
+                stream[block * 8u64 + lane + 4u64] = hi
+            }
+        }
+        aes_encrypt16(keys, rounds, mut stream)
+        for lane in 0..4 {
+            for block in 0..4 {
+                let k = block * 8u64 + lane
+                aes_ctr_block_xor(stream[k], stream[k + 4u64], at + lane * 64u64 + block * 16u64, src, mut dst, in_place)
+            }
+        }
+        signet.wipe_u64(mut stream)
+        at += 256u64
+    }
+    at
+}
+
+priv fn aes_counter32(prefix: [u8; 12], initial: u32) -> [u8; 16] {
+    let counter = [0u8; 16]
+    for i in 0..12 { counter[i] = prefix[i] }
+    std.bytes.store_u32_be_slice(mut counter, 12u64, initial)
+    counter
+}
+
+/// Expanded AES-128 key. Call `wipe` when the key is no longer needed.
+pub struct Aes128 { priv round_keys: [u64; 88] }
+
+pub fn Aes128.new(key: [u8; 16]) -> Aes128 {
+    let c = Aes128 { round_keys: [0u64; 88] }
+    aes_expand(key, mut c.round_keys)
+    c
+}
+
+pub fn Aes128.encrypt_block(c: Aes128, b: [u8; 16]) -> [u8; 16] {
+    let out = [0u8; 16]
+    aes_encrypt(c.round_keys, 10u64, b, mut out)
+    out
+}
+
+pub fn Aes128.decrypt_block(c: Aes128, b: [u8; 16]) -> [u8; 16] {
+    aes_decrypt(c.round_keys, 10u64, b)
+}
+
+pub fn Aes128.encrypt_4blocks(c: Aes128, b: [u8; 64]) -> [u8; 64] {
+    let out = [0u8; 64]
+    aes_encrypt(c.round_keys, 10u64, b, mut out)
+    out
+}
+
+pub fn Aes128.ctr32_xor(c: Aes128, j0_prefix12: [u8; 12], initial_ctr: u32, src: [u8], mut dst: [u8]) -> () fails { signet.Error } {
+    aes_ctr(c.round_keys, 10u64, aes_counter32(j0_prefix12, initial_ctr), .Be32, src, mut dst, false)?
+}
+
+pub fn Aes128.ctr32_xor_in_place(c: Aes128, j0_prefix12: [u8; 12], initial_ctr: u32, mut buf: [u8]) -> () fails { signet.Error } {
+    aes_ctr(c.round_keys, 10u64, aes_counter32(j0_prefix12, initial_ctr), .Be32, [0u8], mut buf, true)?
+}
+
+pub fn Aes128.ctr128_be_xor(c: Aes128, iv: [u8; 16], src: [u8], mut dst: [u8]) -> () fails { signet.Error } {
+    aes_ctr(c.round_keys, 10u64, iv, .Be128, src, mut dst, false)?
+}
+
+impl AesSivCtr for Aes128 {
+    fn ctr32_le_siv_xor(c: Self, tag: [u8; 16], src: [u8], mut dst: [u8], in_place: bool) -> () fails { signet.Error } {
+        aes_ctr(c.round_keys, 10u64, tag, .Siv, src, mut dst, in_place)?
+    }
+}
+
+pub fn Aes128.wipe(mut c: Aes128) { signet.wipe_u64(mut c.round_keys) }
+
+impl AesBlock for Aes128 {
+    fn encrypt_block(c: Self, b: [u8; 16]) -> [u8; 16] { Aes128.encrypt_block(c, b) }
+    fn decrypt_block(c: Self, b: [u8; 16]) -> [u8; 16] { Aes128.decrypt_block(c, b) }
+    fn encrypt_4blocks(c: Self, b: [u8; 64]) -> [u8; 64] { Aes128.encrypt_4blocks(c, b) }
+    fn ctr32_xor(c: Self, prefix: [u8; 12], initial: u32, src: [u8], mut dst: [u8]) -> () fails { signet.Error } {
+        Aes128.ctr32_xor(c, prefix, initial, src, mut dst)?
+    }
+    fn ctr32_xor_in_place(c: Self, prefix: [u8; 12], initial: u32, mut dst: [u8]) -> () fails { signet.Error } {
+        Aes128.ctr32_xor_in_place(c, prefix, initial, mut dst)?
+    }
+    fn wipe(mut c: Self) { Aes128.wipe(mut c) }
+}
+
+/// Expanded AES-256 key. Call `wipe` when the key is no longer needed.
+pub struct Aes256 { priv round_keys: [u64; 120] }
+
+pub fn Aes256.new(key: [u8; 32]) -> Aes256 {
+    let c = Aes256 { round_keys: [0u64; 120] }
+    aes_expand(key, mut c.round_keys)
+    c
+}
+
+pub fn Aes256.encrypt_block(c: Aes256, b: [u8; 16]) -> [u8; 16] {
+    let out = [0u8; 16]
+    aes_encrypt(c.round_keys, 14u64, b, mut out)
+    out
+}
+
+pub fn Aes256.decrypt_block(c: Aes256, b: [u8; 16]) -> [u8; 16] {
+    aes_decrypt(c.round_keys, 14u64, b)
+}
+
+pub fn Aes256.encrypt_4blocks(c: Aes256, b: [u8; 64]) -> [u8; 64] {
+    let out = [0u8; 64]
+    aes_encrypt(c.round_keys, 14u64, b, mut out)
+    out
+}
+
+pub fn Aes256.ctr32_xor(c: Aes256, j0_prefix12: [u8; 12], initial_ctr: u32, src: [u8], mut dst: [u8]) -> () fails { signet.Error } {
+    aes_ctr(c.round_keys, 14u64, aes_counter32(j0_prefix12, initial_ctr), .Be32, src, mut dst, false)?
+}
+
+pub fn Aes256.ctr32_xor_in_place(c: Aes256, j0_prefix12: [u8; 12], initial_ctr: u32, mut buf: [u8]) -> () fails { signet.Error } {
+    aes_ctr(c.round_keys, 14u64, aes_counter32(j0_prefix12, initial_ctr), .Be32, [0u8], mut buf, true)?
+}
+
+pub fn Aes256.ctr128_be_xor(c: Aes256, iv: [u8; 16], src: [u8], mut dst: [u8]) -> () fails { signet.Error } {
+    aes_ctr(c.round_keys, 14u64, iv, .Be128, src, mut dst, false)?
+}
+
+impl AesSivCtr for Aes256 {
+    fn ctr32_le_siv_xor(c: Self, tag: [u8; 16], src: [u8], mut dst: [u8], in_place: bool) -> () fails { signet.Error } {
+        aes_ctr(c.round_keys, 14u64, tag, .Siv, src, mut dst, in_place)?
+    }
+}
+
+pub fn Aes256.wipe(mut c: Aes256) { signet.wipe_u64(mut c.round_keys) }
+
+impl AesBlock for Aes256 {
+    fn encrypt_block(c: Self, b: [u8; 16]) -> [u8; 16] { Aes256.encrypt_block(c, b) }
+    fn decrypt_block(c: Self, b: [u8; 16]) -> [u8; 16] { Aes256.decrypt_block(c, b) }
+    fn encrypt_4blocks(c: Self, b: [u8; 64]) -> [u8; 64] { Aes256.encrypt_4blocks(c, b) }
+    fn ctr32_xor(c: Self, prefix: [u8; 12], initial: u32, src: [u8], mut dst: [u8]) -> () fails { signet.Error } {
+        Aes256.ctr32_xor(c, prefix, initial, src, mut dst)?
+    }
+    fn ctr32_xor_in_place(c: Self, prefix: [u8; 12], initial: u32, mut dst: [u8]) -> () fails { signet.Error } {
+        Aes256.ctr32_xor_in_place(c, prefix, initial, mut dst)?
+    }
+    fn wipe(mut c: Self) { Aes256.wipe(mut c) }
+}

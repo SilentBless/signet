@@ -1,0 +1,293 @@
+namespace signet.ct
+
+/// Opaque optimization barrier on `u64` that prevents LLVM from turning branchless masks back into branches.
+@inline(always)
+pub fn barrier_u64(x: u64) -> u64 {
+    x.black_box()
+}
+
+@inline(always)
+pub fn barrier_u32(x: u32) -> u32 {
+    x.to_u64().black_box().to_u32()
+}
+
+@inline(always)
+pub fn barrier_u8(x: u8) -> u8 {
+    x.to_u64().black_box().to_u8()
+}
+
+/// Returns `1` when `x == 0` and `0` otherwise without branching.
+@inline(always)
+@overflow(wrap)
+pub fn is_zero_u64(x: u64) -> u64 {
+    let y = x.black_box()
+    (((y | (0u64 - y)) >> 63) ^ 1u64).black_box()
+}
+
+@inline(always)
+@overflow(wrap)
+pub fn is_zero_u32(x: u32) -> u32 {
+    is_zero_u64(x.to_u64()).to_u32()
+}
+
+/// Expands `bit` (`0` or `1`) to an all-ones or all-zeros mask behind an optimization barrier.
+@inline(always)
+@overflow(wrap)
+pub fn mask_u64(bit: u64) -> u64 {
+    (0u64 - (bit & 1u64).black_box()).black_box()
+}
+
+@inline(always)
+@overflow(wrap)
+pub fn mask_u32(bit: u32) -> u32 {
+    (0u32 - (bit & 1u32).to_u64().black_box().to_u32()).to_u64().black_box().to_u32()
+}
+
+@inline(always)
+@overflow(wrap)
+pub fn mask_u8(bit: u8) -> u8 {
+    (0u8 - (bit & 1u8).to_u64().black_box().to_u8()).to_u64().black_box().to_u8()
+}
+
+@inline(always)
+pub fn eq_u64(a: u64, b: u64) -> u64 {
+    is_zero_u64(a ^ b)
+}
+
+@inline(always)
+pub fn eq_u32(a: u32, b: u32) -> u32 {
+    is_zero_u64((a ^ b).to_u64()).to_u32()
+}
+
+@inline(always)
+pub fn eq_u8(a: u8, b: u8) -> u8 {
+    is_zero_u64((a ^ b).to_u64()).to_u8()
+}
+
+/// Branchless `(diff, borrow_out)` for `a - b - borrow` (`borrow` in `{0, 1}`).
+@inline(always)
+pub fn sub_borrow_u64(a: u64, b: u64, borrow: u64) -> (u64, u64) {
+    let (lo, bout) = std.u64.borrowing_sub(a, b, borrow != 0u64)
+    let (bbit, _) = std.u64.carrying_add(0u64, 0u64, bout)
+    (lo, bbit)
+}
+
+/// Branchless `(sum, carry_out)` for `a + b + carry` (`carry` in `{0, 1}`).
+@inline(always)
+pub fn add_carry_u64(a: u64, b: u64, carry: u64) -> (u64, u64) {
+    let (lo, cout) = std.u64.carrying_add(a, b, carry != 0u64)
+    let (cbit, _) = std.u64.carrying_add(0u64, 0u64, cout)
+    (lo, cbit)
+}
+
+/// Returns `1` when `a < b` and `0` otherwise without branching.
+@inline(always)
+pub fn lt_u64(a: u64, b: u64) -> u64 {
+    let (_, borrow) = sub_borrow_u64(a, b, 0u64)
+    borrow.black_box()
+}
+
+@inline(always)
+pub fn gt_u64(a: u64, b: u64) -> u64 {
+    lt_u64(b, a)
+}
+
+@inline(always)
+pub fn le_u64(a: u64, b: u64) -> u64 {
+    lt_u64(b, a) ^ 1u64
+}
+
+@inline(always)
+pub fn ge_u64(a: u64, b: u64) -> u64 {
+    lt_u64(a, b) ^ 1u64
+}
+
+@inline(always)
+pub fn lt_u32(a: u32, b: u32) -> u32 {
+    lt_u64(a.to_u64(), b.to_u64()).to_u32()
+}
+
+@inline(always)
+pub fn gt_u32(a: u32, b: u32) -> u32 {
+    lt_u64(b.to_u64(), a.to_u64()).to_u32()
+}
+
+/// Returns `if_one` when `bit == 1` and `if_zero` when `bit == 0`.
+@inline(always)
+pub fn select_u64(bit: u64, if_one: u64, if_zero: u64) -> u64 {
+    let m = mask_u64(bit)
+    if_zero ^ (m & (if_one ^ if_zero))
+}
+
+@inline(always)
+pub fn select_u32(bit: u32, if_one: u32, if_zero: u32) -> u32 {
+    let m = mask_u32(bit)
+    if_zero ^ (m & (if_one ^ if_zero))
+}
+
+@inline(always)
+pub fn select_u8(bit: u8, if_one: u8, if_zero: u8) -> u8 {
+    let m = mask_u8(bit)
+    if_zero ^ (m & (if_one ^ if_zero))
+}
+
+/// Swaps `a` and `b` in place when `bit == 1`, leaving them unchanged when `bit == 0`.
+@inline(always)
+pub fn cswap_u64(bit: u64, mut a: u64, mut b: u64) {
+    let t = mask_u64(bit) & (a ^ b)
+    a ^= t
+    b ^= t
+}
+
+/// Conditionally copies `src` into equal-length `dst` when `bit == 1`.
+pub fn cmov_bytes(bit: u64, mut dst: [u8], src: [u8]) requires dst.len == src.len {
+    let m = mask_u8(bit.to_u8())
+    for i in 0..dst.len() {
+        dst[i] ^= m & (dst[i] ^ src[i])
+    }
+}
+
+/// Conditionally swaps equal-length byte slices `a` and `b` when `bit == 1`.
+pub fn cswap_bytes(bit: u64, mut a: [u8], mut b: [u8]) requires a.len == b.len {
+    let m = mask_u8(bit.to_u8())
+    for i in 0..a.len() {
+        let t = m & (a[i] ^ b[i])
+        a[i] ^= t
+        b[i] ^= t
+    }
+}
+
+/// Conditionally copies `src` into equal-length `dst` when `bit == 1`.
+pub fn cmov_u64_slice(bit: u64, mut dst: [u64], src: [u64]) requires dst.len == src.len {
+    let m = mask_u64(bit)
+    for i in 0..dst.len() {
+        dst[i] ^= m & (dst[i] ^ src[i])
+    }
+}
+
+/// Conditionally swaps equal-length `u64` slices `a` and `b` when `bit == 1`.
+pub fn cswap_u64_slice(bit: u64, mut a: [u64], mut b: [u64]) requires a.len == b.len {
+    let m = mask_u64(bit)
+    for i in 0..a.len() {
+        let t = m & (a[i] ^ b[i])
+        a[i] ^= t
+        b[i] ^= t
+    }
+}
+
+/// Scans all `count` rows of width `stride` in `table` and copies row `index` into `out`
+/// without secret-dependent memory addressing. If `index >= count`, `out` is zeroed.
+pub fn lookup_bytes(table: [u8], stride: u64, count: u64, index: u64, mut out: [u8])
+    requires out.len == stride && (stride == 0u64 || count <= table.len / stride)
+{
+    if stride == 0u64 { return }
+    for j in 0..stride { out[j] = 0u8 }
+    for row in 0..count {
+        let hit = eq_u64(row, index)
+        let m = mask_u8(hit.to_u8())
+        let base = row * stride
+        for j in 0..stride {
+            out[j] |= table[base + j] & m
+        }
+    }
+}
+
+/// Constant-time equality over two public-length slices.
+/// Immediately returns `false` if `a.len() != b.len()`, then folds all bytes with no early exit.
+pub fn eq(a: [u8], b: [u8]) -> bool {
+    let n = a.len()
+    if n != b.len() { return false }
+    let full = n & ~7u64
+    let acc = 0u64.black_box()
+    let i = 0u64
+    while i < full {
+        let d = (std.bytes.load_u64_le(a, i) ^ std.bytes.load_u64_le(b, i)).black_box()
+        acc = (acc | d).black_box()
+        i += 8u64
+    }
+    while i < n {
+        let d = (a[i].to_u64() ^ b[i].to_u64()).black_box()
+        acc = (acc | d).black_box()
+        i += 1u64
+    }
+    is_zero_u64(acc) == 1u64
+}
+
+/// Constant-time equality when `secret.len()` itself may be confidential: always runs `input.len()` steps.
+pub fn eq_secret_len(input: [u8], secret: [u8]) -> bool {
+    let slen = secret.len()
+    let diff = (input.len() ^ slen).black_box()
+    let dummy: [u8; 1] = [0u8]
+    let src: [u8] = if slen == 0u64 { dummy } else { secret }
+    let slen_b = slen.black_box()
+    for i in 0..input.len() {
+        let in_range = lt_u64(i, slen_b)
+        let m = mask_u64(in_range)
+        let idx = i & m
+        let sbyte = src[idx].to_u64() & m
+        diff = (diff | (input[i].to_u64() ^ sbyte)).black_box()
+    }
+    is_zero_u64(diff) == 1u64
+}
+
+@inline(always)
+pub fn eq16(a: [u8; 16], b: [u8; 16]) -> bool {
+    let d0 = (std.bytes.load_u64_le(a, 0) ^ std.bytes.load_u64_le(b, 0)).black_box()
+    let d1 = (std.bytes.load_u64_le(a, 8) ^ std.bytes.load_u64_le(b, 8)).black_box()
+    is_zero_u64((d0 | d1).black_box()) == 1u64
+}
+
+@inline(always)
+pub fn eq32(a: [u8; 32], b: [u8; 32]) -> bool {
+    let d0 = (std.bytes.load_u64_le(a, 0) ^ std.bytes.load_u64_le(b, 0)).black_box()
+    let d1 = (std.bytes.load_u64_le(a, 8) ^ std.bytes.load_u64_le(b, 8)).black_box()
+    let d2 = (std.bytes.load_u64_le(a, 16) ^ std.bytes.load_u64_le(b, 16)).black_box()
+    let d3 = (std.bytes.load_u64_le(a, 24) ^ std.bytes.load_u64_le(b, 24)).black_box()
+    is_zero_u64(((d0 | d1) | (d2 | d3)).black_box()) == 1u64
+}
+
+@inline(always)
+pub fn eq64(a: [u8; 64], b: [u8; 64]) -> bool {
+    let acc = 0u64.black_box()
+    let i = 0u64
+    while i < 64u64 {
+        let d = (std.bytes.load_u64_le(a, i) ^ std.bytes.load_u64_le(b, i)).black_box()
+        acc = (acc | d).black_box()
+        i += 8u64
+    }
+    is_zero_u64(acc) == 1u64
+}
+
+/// Returns `true` iff every byte in `bytes` is `0x00`, scanning the entire slice in constant time.
+pub fn is_zero_bytes(bytes: [u8]) -> bool {
+    let n = bytes.len()
+    let full = n & ~7u64
+    let acc = 0u64.black_box()
+    let i = 0u64
+    while i < full {
+        acc = (acc | std.bytes.load_u64_le(bytes, i)).black_box()
+        i += 8u64
+    }
+    while i < n {
+        acc = (acc | bytes[i].to_u64()).black_box()
+        i += 1u64
+    }
+    is_zero_u64(acc) == 1u64
+}
+
+/// Exact 128-bit carry-less product `(lo, hi)` over GF(2)[x] of two 64-bit words.
+/// Uses three Karatsuba 32x32->64 carry-less multiplies (`pclmulqdq` / `pmull` on native targets)
+/// with zero branches and zero lookup tables.
+@inline(always)
+pub fn clmul64_wide(a: u64, b: u64) -> (u64, u64) {
+    let a0 = a & 0xffff_ffffu64
+    let a1 = a >> 32
+    let b0 = b & 0xffff_ffffu64
+    let b1 = b >> 32
+    let p0 = a0.clmul(b0)
+    let p2 = a1.clmul(b1)
+    let p1 = (a0 ^ a1).clmul(b0 ^ b1) ^ p0 ^ p2
+    let lo = p0 ^ (p1 << 32)
+    let hi = p2 ^ (p1 >> 32)
+    (lo, hi)
+}

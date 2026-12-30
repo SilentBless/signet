@@ -1,0 +1,123 @@
+namespace signet.mac
+
+@derive(Copy)
+priv struct CmacState {
+    priv chain: [u8; 16]
+    priv block: [u8; 16]
+    priv used: u64
+}
+
+priv fn cmac_init() -> CmacState {
+    CmacState { chain: [0u8; 16], block: [0u8; 16], used: 0u64 }
+}
+
+priv fn cmac_double(mut b: [u8; 16]) {
+    let mask = signet.ct.mask_u8(b[0] >> 7)
+    for i in 0..15 { b[i] = (b[i] << 1) | (b[i + 1u64] >> 7) }
+    b[15] = (b[15] << 1) ^ (mask & 0x87u8)
+}
+
+priv fn cmac_update<T: signet.cipher.AesBlock>(c: T, mut s: CmacState, data: [u8]) {
+    let at = 0u64
+    while at < data.len() {
+        if s.used == 16u64 {
+            for i in 0..16 { s.block[i] ^= s.chain[i] }
+            s.chain = signet.cipher.AesBlock.encrypt_block(c, s.block)
+            s.used = 0u64
+        }
+        let room = 16u64 - s.used
+        let remaining = data.len() - at
+        let take = if remaining < room { remaining } else { room }
+        for i in 0..take { s.block[s.used + i] = data[at + i] }
+        s.used += take
+        at += take
+    }
+}
+
+priv fn cmac_finalize<T: signet.cipher.AesBlock>(c: T, s: CmacState) -> signet.Tag16 {
+    let subkey = signet.cipher.AesBlock.encrypt_block(c, [0u8; 16])
+    cmac_double(mut subkey)
+    let final_block = s.block
+    if s.used != 16u64 {
+        cmac_double(mut subkey)
+        final_block[s.used] = 0x80u8
+        for i in (s.used + 1u64)..16 { final_block[i] = 0u8 }
+    }
+    for i in 0..16 { final_block[i] ^= s.chain[i] ^ subkey[i] }
+    let tag = signet.cipher.AesBlock.encrypt_block(c, final_block)
+    signet.wipe(mut subkey)
+    signet.wipe(mut final_block)
+    signet.Tag16.from_bytes(tag)
+}
+
+priv fn cmac_wipe(mut s: CmacState) {
+    signet.wipe(mut s.chain)
+    signet.wipe(mut s.block)
+    s.used = 0u64
+}
+
+/// Streaming AES-128-CMAC. Finalizing an intermediate tag does not reset the stream.
+pub struct Aes128Cmac {
+    priv cipher: signet.cipher.Aes128
+    priv state: CmacState
+}
+
+pub fn Aes128Cmac.new(key: [u8; 16]) -> Aes128Cmac {
+    Aes128Cmac { cipher: signet.cipher.Aes128.new(key), state: cmac_init() }
+}
+
+pub fn Aes128Cmac.update(mut s: Aes128Cmac, data: [u8]) { cmac_update(s.cipher, mut s.state, data) }
+
+pub fn Aes128Cmac.finalize(s: Aes128Cmac) -> signet.Tag16 { cmac_finalize(s.cipher, s.state) }
+
+pub fn Aes128Cmac.verify(s: Aes128Cmac, tag: [u8]) -> () fails { signet.Error } { s.finalize().verify(tag)? }
+
+pub fn Aes128Cmac.wipe(mut s: Aes128Cmac) {
+    s.cipher.wipe()
+    cmac_wipe(mut s.state)
+}
+
+pub fn aes128_cmac(key: [u8; 16], data: [u8]) -> signet.Tag16 {
+    let s = Aes128Cmac.new(key)
+    s.update(data)
+    let tag = s.finalize()
+    s.wipe()
+    tag
+}
+
+pub fn aes128_cmac_verify(key: [u8; 16], data: [u8], tag: [u8]) -> () fails { signet.Error } {
+    aes128_cmac(key, data).verify(tag)?
+}
+
+/// Streaming AES-256-CMAC. Finalizing an intermediate tag does not reset the stream.
+pub struct Aes256Cmac {
+    priv cipher: signet.cipher.Aes256
+    priv state: CmacState
+}
+
+pub fn Aes256Cmac.new(key: [u8; 32]) -> Aes256Cmac {
+    Aes256Cmac { cipher: signet.cipher.Aes256.new(key), state: cmac_init() }
+}
+
+pub fn Aes256Cmac.update(mut s: Aes256Cmac, data: [u8]) { cmac_update(s.cipher, mut s.state, data) }
+
+pub fn Aes256Cmac.finalize(s: Aes256Cmac) -> signet.Tag16 { cmac_finalize(s.cipher, s.state) }
+
+pub fn Aes256Cmac.verify(s: Aes256Cmac, tag: [u8]) -> () fails { signet.Error } { s.finalize().verify(tag)? }
+
+pub fn Aes256Cmac.wipe(mut s: Aes256Cmac) {
+    s.cipher.wipe()
+    cmac_wipe(mut s.state)
+}
+
+pub fn aes256_cmac(key: [u8; 32], data: [u8]) -> signet.Tag16 {
+    let s = Aes256Cmac.new(key)
+    s.update(data)
+    let tag = s.finalize()
+    s.wipe()
+    tag
+}
+
+pub fn aes256_cmac_verify(key: [u8; 32], data: [u8], tag: [u8]) -> () fails { signet.Error } {
+    aes256_cmac(key, data).verify(tag)?
+}

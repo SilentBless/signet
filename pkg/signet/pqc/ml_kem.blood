@@ -1,0 +1,1046 @@
+namespace signet.pqc
+
+
+pub const ML_KEM_Q: u32 = 3329u32
+pub const ML_KEM_N: u64 = 256u64
+pub const ML_KEM_SEED_LEN: u64 = 32u64
+pub const ML_KEM_SHARED_SECRET_LEN: u64 = 32u64
+
+pub const ML_KEM_512_EK_LEN: u64 = 800u64
+pub const ML_KEM_512_DK_LEN: u64 = 1632u64
+pub const ML_KEM_512_CT_LEN: u64 = 768u64
+
+pub const ML_KEM_768_EK_LEN: u64 = 1184u64
+pub const ML_KEM_768_DK_LEN: u64 = 2400u64
+pub const ML_KEM_768_CT_LEN: u64 = 1088u64
+
+pub const ML_KEM_1024_EK_LEN: u64 = 1568u64
+pub const ML_KEM_1024_DK_LEN: u64 = 3168u64
+pub const ML_KEM_1024_CT_LEN: u64 = 1568u64
+
+priv const mlkem_INV_128: u32 = 3303u32
+
+priv const mlkem_ZETAS: [u32; 128] = [
+    1u32, 1729u32, 2580u32, 3289u32, 2642u32, 630u32, 1897u32, 848u32, 1062u32, 1919u32, 193u32, 797u32, 2786u32, 3260u32, 569u32, 1746u32,
+    296u32, 2447u32, 1339u32, 1476u32, 3046u32, 56u32, 2240u32, 1333u32, 1426u32, 2094u32, 535u32, 2882u32, 2393u32, 2879u32, 1974u32, 821u32,
+    289u32, 331u32, 3253u32, 1756u32, 1197u32, 2304u32, 2277u32, 2055u32, 650u32, 1977u32, 2513u32, 632u32, 2865u32, 33u32, 1320u32, 1915u32,
+    2319u32, 1435u32, 807u32, 452u32, 1438u32, 2868u32, 1534u32, 2402u32, 2647u32, 2617u32, 1481u32, 648u32, 2474u32, 3110u32, 1227u32, 910u32,
+    17u32, 2761u32, 583u32, 2649u32, 1637u32, 723u32, 2288u32, 1100u32, 1409u32, 2662u32, 3281u32, 233u32, 756u32, 2156u32, 3015u32, 3050u32,
+    1703u32, 1651u32, 2789u32, 1789u32, 1847u32, 952u32, 1461u32, 2687u32, 939u32, 2308u32, 2437u32, 2388u32, 733u32, 2337u32, 268u32, 641u32,
+    1584u32, 2298u32, 2037u32, 3220u32, 375u32, 2549u32, 2090u32, 1645u32, 1063u32, 319u32, 2773u32, 757u32, 2099u32, 561u32, 2466u32, 2594u32,
+    2804u32, 1092u32, 403u32, 1026u32, 1143u32, 2150u32, 2775u32, 886u32, 1722u32, 1212u32, 1874u32, 1029u32, 2110u32, 2935u32, 885u32, 2154u32
+]
+
+priv const mlkem_GAMMAS: [u32; 128] = [
+    17u32, 3312u32, 2761u32, 568u32, 583u32, 2746u32, 2649u32, 680u32, 1637u32, 1692u32, 723u32, 2606u32, 2288u32, 1041u32, 1100u32, 2229u32,
+    1409u32, 1920u32, 2662u32, 667u32, 3281u32, 48u32, 233u32, 3096u32, 756u32, 2573u32, 2156u32, 1173u32, 3015u32, 314u32, 3050u32, 279u32,
+    1703u32, 1626u32, 1651u32, 1678u32, 2789u32, 540u32, 1789u32, 1540u32, 1847u32, 1482u32, 952u32, 2377u32, 1461u32, 1868u32, 2687u32, 642u32,
+    939u32, 2390u32, 2308u32, 1021u32, 2437u32, 892u32, 2388u32, 941u32, 733u32, 2596u32, 2337u32, 992u32, 268u32, 3061u32, 641u32, 2688u32,
+    1584u32, 1745u32, 2298u32, 1031u32, 2037u32, 1292u32, 3220u32, 109u32, 375u32, 2954u32, 2549u32, 780u32, 2090u32, 1239u32, 1645u32, 1684u32,
+    1063u32, 2266u32, 319u32, 3010u32, 2773u32, 556u32, 757u32, 2572u32, 2099u32, 1230u32, 561u32, 2768u32, 2466u32, 863u32, 2594u32, 735u32,
+    2804u32, 525u32, 1092u32, 2237u32, 403u32, 2926u32, 1026u32, 2303u32, 1143u32, 2186u32, 2150u32, 1179u32, 2775u32, 554u32, 886u32, 2443u32,
+    1722u32, 1607u32, 1212u32, 2117u32, 1874u32, 1455u32, 1029u32, 2300u32, 2110u32, 1219u32, 2935u32, 394u32, 885u32, 2444u32, 2154u32, 1175u32
+]
+
+@derive(Copy, Eq, Show)
+pub enum MlKemLevel {
+    MlKem512
+    MlKem768
+    MlKem1024
+}
+
+pub fn MlKemLevel.ek_len(lvl: MlKemLevel) -> u64 {
+    match lvl {
+        .MlKem512 => ML_KEM_512_EK_LEN
+        .MlKem768 => ML_KEM_768_EK_LEN
+        .MlKem1024 => ML_KEM_1024_EK_LEN
+    }
+}
+
+pub fn MlKemLevel.dk_len(lvl: MlKemLevel) -> u64 {
+    match lvl {
+        .MlKem512 => ML_KEM_512_DK_LEN
+        .MlKem768 => ML_KEM_768_DK_LEN
+        .MlKem1024 => ML_KEM_1024_DK_LEN
+    }
+}
+
+pub fn MlKemLevel.ct_len(lvl: MlKemLevel) -> u64 {
+    match lvl {
+        .MlKem512 => ML_KEM_512_CT_LEN
+        .MlKem768 => ML_KEM_768_CT_LEN
+        .MlKem1024 => ML_KEM_1024_CT_LEN
+    }
+}
+
+pub fn MlKemLevel.shared_secret_len(_lvl: MlKemLevel) -> u64 {
+    ML_KEM_SHARED_SECRET_LEN
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn mlkem_barrett_reduce(x: u32) -> u32 {
+    let q_est = ((x >> 10u32) * 40317u32) >> 17u32
+    let t = x - q_est * ML_KEM_Q - ML_KEM_Q
+    t + (ML_KEM_Q & signet.ct.mask_u32(t >> 31u32))
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn mlkem_add_q(a: u32, b: u32) -> u32 {
+    let s = a + b
+    let ge = signet.ct.ge_u64(s.to_u64(), 3329u64).to_u32()
+    signet.ct.select_u32(ge, s - ML_KEM_Q, s)
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn mlkem_sub_q(a: u32, b: u32) -> u32 {
+    let d = a + ML_KEM_Q - b
+    let ge = signet.ct.ge_u64(d.to_u64(), 3329u64).to_u32()
+    signet.ct.select_u32(ge, d - ML_KEM_Q, d)
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn mlkem_mul_q(a: u32, b: u32) -> u32 {
+    mlkem_barrett_reduce(a * b)
+}
+
+@inline(always)
+@overflow(wrap)
+pub fn ml_kem_compress(x: u16, d: u64) -> u16 {
+    let mask = (1u64 << d) - 1u64
+    (((((x.to_u64() << d) + 1664u64) * 10321340u64) >> 35) & mask).to_u16()
+}
+
+@inline(always)
+@overflow(wrap)
+pub fn ml_kem_decompress(y: u16, d: u64) -> u16 {
+    let half = 1u64 << (d - 1u64)
+    (((y.to_u64() * 3329u64) + half) >> d).to_u16()
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn mlkem_compress_u32(x: u32, d: u64) -> u32 {
+    let mask = (1u64 << d) - 1u64
+    (((((x.to_u64() << d) + 1664u64) * 10321340u64) >> 35) & mask).to_u32()
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn mlkem_decompress_u32(y: u32, d: u64) -> u32 {
+    let half = 1u64 << (d - 1u64)
+    (((y.to_u64() * 3329u64) + half) >> d).to_u32()
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn mlkem_reduce_x8(x: simd<u32, 8>) -> simd<u32, 8> {
+    let q = std.simd.u32x8.splat(ML_KEM_Q)
+    let quot = ((x >> 10u32) * std.simd.u32x8.splat(40317u32)) >> 17u32
+    let t = x - quot * q - q
+    t + (q & (std.simd.u32x8.splat(0u32) - (t >> 31u32)))
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn mlkem_reduce_x4(x: simd<u32, 4>) -> simd<u32, 4> {
+    let q = std.simd.u32x4.splat(ML_KEM_Q)
+    let quot = ((x >> 10u32) * std.simd.u32x4.splat(40317u32)) >> 17u32
+    let t = x - quot * q - q
+    t + (q & (std.simd.u32x4.splat(0u32) - (t >> 31u32)))
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn mlkem_ntt_layer(mut f: [u32], len: u64, first: u64) {
+    let start = 0u64
+    let k = first
+    while start < 256u64 {
+        let zeta = mlkem_ZETAS[k]
+        k += 1u64
+        let j = start
+        while j < start + len {
+            if len >= 8u64 {
+                let lo = std.simd.u32x8.load_slice(f, j)
+                let hi = std.simd.u32x8.load_slice(f, j + len)
+                let t = mlkem_reduce_x8(hi * std.simd.u32x8.splat(zeta))
+                std.simd.u32x8.store_slice(lo + t, mut f, j)
+                std.simd.u32x8.store_slice(lo + std.simd.u32x8.splat(ML_KEM_Q) - t, mut f, j + len)
+                j += 8u64
+            } else if len == 4u64 {
+                let lo = std.simd.u32x4.load_slice(f, j)
+                let hi = std.simd.u32x4.load_slice(f, j + len)
+                let t = mlkem_reduce_x4(hi * std.simd.u32x4.splat(zeta))
+                std.simd.u32x4.store_slice(lo + t, mut f, j)
+                std.simd.u32x4.store_slice(lo + std.simd.u32x4.splat(ML_KEM_Q) - t, mut f, j + len)
+                j += 4u64
+            } else {
+                let lo = f[j]
+                let t = mlkem_mul_q(zeta, f[j + len])
+                f[j] = mlkem_barrett_reduce(lo + t)
+                f[j + len] = mlkem_barrett_reduce(lo + ML_KEM_Q - t)
+                j += 1u64
+            }
+        }
+        start += len << 1u64
+    }
+}
+
+priv fn mlkem_ntt_slice(mut f: [u32]) {
+    mlkem_ntt_layer(mut f, 128u64, 1u64)
+    mlkem_ntt_layer(mut f, 64u64, 2u64)
+    mlkem_ntt_layer(mut f, 32u64, 4u64)
+    mlkem_ntt_layer(mut f, 16u64, 8u64)
+    mlkem_ntt_layer(mut f, 8u64, 16u64)
+    mlkem_ntt_layer(mut f, 4u64, 32u64)
+    mlkem_ntt_layer(mut f, 2u64, 64u64)
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn mlkem_inv_ntt_layer(mut f: [u32], len: u64, first: u64, bound: u32, normalize: bool) {
+    let start = 0u64
+    let k = first
+    while start < 256u64 {
+        let zeta = mlkem_ZETAS[k]
+        k -= 1u64
+        let j = start
+        while j < start + len {
+            if len >= 8u64 {
+                let lo = std.simd.u32x8.load_slice(f, j)
+                let hi = std.simd.u32x8.load_slice(f, j + len)
+                let sum = lo + hi
+                std.simd.u32x8.store_slice(if normalize { mlkem_reduce_x8(sum) } else { sum }, mut f, j)
+                let diff = hi + std.simd.u32x8.splat(bound) - lo
+                std.simd.u32x8.store_slice(mlkem_reduce_x8(diff * std.simd.u32x8.splat(zeta)), mut f, j + len)
+                j += 8u64
+            } else if len == 4u64 {
+                let lo = std.simd.u32x4.load_slice(f, j)
+                let hi = std.simd.u32x4.load_slice(f, j + len)
+                std.simd.u32x4.store_slice(lo + hi, mut f, j)
+                let diff = hi + std.simd.u32x4.splat(bound) - lo
+                std.simd.u32x4.store_slice(mlkem_reduce_x4(diff * std.simd.u32x4.splat(zeta)), mut f, j + len)
+                j += 4u64
+            } else {
+                let lo = f[j]
+                let hi = f[j + len]
+                f[j] = lo + hi
+                f[j + len] = mlkem_mul_q(zeta, hi + bound - lo)
+                j += 1u64
+            }
+        }
+        start += len << 1u64
+    }
+}
+
+@overflow(wrap)
+priv fn mlkem_inv_ntt_slice(mut f: [u32]) {
+    mlkem_inv_ntt_layer(mut f, 2u64, 127u64, ML_KEM_Q, false)
+    mlkem_inv_ntt_layer(mut f, 4u64, 63u64, 2u32 * ML_KEM_Q, false)
+    mlkem_inv_ntt_layer(mut f, 8u64, 31u64, 4u32 * ML_KEM_Q, true)
+    mlkem_inv_ntt_layer(mut f, 16u64, 15u64, ML_KEM_Q, false)
+    mlkem_inv_ntt_layer(mut f, 32u64, 7u64, 2u32 * ML_KEM_Q, false)
+    mlkem_inv_ntt_layer(mut f, 64u64, 3u64, 4u32 * ML_KEM_Q, true)
+    mlkem_inv_ntt_layer(mut f, 128u64, 1u64, ML_KEM_Q, false)
+    let inv = std.simd.u32x8.splat(mlkem_INV_128)
+    let j = 0u64
+    while j < 256u64 {
+        let v = std.simd.u32x8.load_slice(f, j)
+        std.simd.u32x8.store_slice(mlkem_reduce_x8(v * inv), mut f, j)
+        j += 8u64
+    }
+}
+
+@overflow(wrap)
+priv fn mlkem_accumulate_ntts(f: [u32], g: [u32], mut out: [u32]) {
+    for i in 0..128u64 {
+        let a0 = f[2u64 * i]
+        let a1 = f[2u64 * i + 1u64]
+        let b0 = g[2u64 * i]
+        let b1 = g[2u64 * i + 1u64]
+        let twisted = mlkem_mul_q(b1, mlkem_GAMMAS[i])
+        out[2u64 * i] += a0 * b0 + a1 * twisted
+        out[2u64 * i + 1u64] += a0 * b1 + a1 * b0
+    }
+}
+
+priv fn mlkem_reduce_poly(mut f: [u32]) {
+    let j = 0u64
+    while j < 256u64 {
+        let v = std.simd.u32x8.load_slice(f, j)
+        std.simd.u32x8.store_slice(mlkem_reduce_x8(v), mut f, j)
+        j += 8u64
+    }
+}
+
+pub fn ml_kem_ntt(mut poly: [u16; 256]) {
+    let tmp = [0u32; 256]
+    for i in 0..256u64 { tmp[i] = poly[i].to_u32() }
+    mlkem_ntt_slice(mut tmp)
+    for i in 0..256u64 { poly[i] = tmp[i].to_u16() }
+    signet.wipe_u32(mut tmp)
+}
+
+pub fn ml_kem_inv_ntt(mut poly: [u16; 256]) {
+    let tmp = [0u32; 256]
+    for i in 0..256u64 { tmp[i] = poly[i].to_u32() }
+    mlkem_inv_ntt_slice(mut tmp)
+    for i in 0..256u64 { poly[i] = tmp[i].to_u16() }
+    signet.wipe_u32(mut tmp)
+}
+
+pub fn ml_kem_ntt_mul(a: [u16; 256], b: [u16; 256], mut out: [u16; 256]) {
+    let fa = [0u32; 256]
+    let fb = [0u32; 256]
+    let fh = [0u32; 256]
+    for i in 0..256u64 {
+        fa[i] = a[i].to_u32()
+        fb[i] = b[i].to_u32()
+    }
+    mlkem_accumulate_ntts(fa, fb, mut fh)
+    mlkem_reduce_poly(mut fh)
+    for i in 0..256u64 { out[i] = fh[i].to_u16() }
+    signet.wipe_u32(mut fa)
+    signet.wipe_u32(mut fb)
+    signet.wipe_u32(mut fh)
+}
+
+@overflow(wrap)
+priv fn mlkem_byte_encode(vals: [u32], d: u64, mut out: [u8]) {
+    if d == 1u64 {
+        for i in 0..32u64 {
+            let b = 0u32
+            for j in 0..8u64 {
+                b |= (vals[8u64 * i + j] & 1u32) << j.to_u32()
+            }
+            out[i] = b.to_u8()
+        }
+    } else if d == 4u64 {
+        for i in 0..128u64 {
+            let c0 = vals[2u64 * i] & 0x0fu32
+            let c1 = vals[2u64 * i + 1u64] & 0x0fu32
+            out[i] = (c0 | (c1 << 4)).to_u8()
+        }
+    } else if d == 5u64 {
+        for i in 0..32u64 {
+            let acc = 0u64
+            for j in 0..8u64 {
+                acc |= (vals[8u64 * i + j].to_u64() & 0x1fu64) << (5u64 * j)
+            }
+            for b in 0..5u64 {
+                out[5u64 * i + b] = ((acc >> (8u64 * b)) & 0xffu64).to_u8()
+            }
+        }
+    } else if d == 10u64 {
+        for i in 0..64u64 {
+            let acc = 0u64
+            for j in 0..4u64 {
+                acc |= (vals[4u64 * i + j].to_u64() & 0x3ffu64) << (10u64 * j)
+            }
+            for b in 0..5u64 {
+                out[5u64 * i + b] = ((acc >> (8u64 * b)) & 0xffu64).to_u8()
+            }
+        }
+    } else if d == 11u64 {
+        for i in 0..32u64 {
+            let t0 = vals[8u64 * i + 0u64] & 0x7ffu32
+            let t1 = vals[8u64 * i + 1u64] & 0x7ffu32
+            let t2 = vals[8u64 * i + 2u64] & 0x7ffu32
+            let t3 = vals[8u64 * i + 3u64] & 0x7ffu32
+            let t4 = vals[8u64 * i + 4u64] & 0x7ffu32
+            let t5 = vals[8u64 * i + 5u64] & 0x7ffu32
+            let t6 = vals[8u64 * i + 6u64] & 0x7ffu32
+            let t7 = vals[8u64 * i + 7u64] & 0x7ffu32
+            out[11u64 * i + 0u64] = (t0 & 0xffu32).to_u8()
+            out[11u64 * i + 1u64] = (((t0 >> 8) | (t1 << 3)) & 0xffu32).to_u8()
+            out[11u64 * i + 2u64] = (((t1 >> 5) | (t2 << 6)) & 0xffu32).to_u8()
+            out[11u64 * i + 3u64] = ((t2 >> 2) & 0xffu32).to_u8()
+            out[11u64 * i + 4u64] = (((t2 >> 10) | (t3 << 1)) & 0xffu32).to_u8()
+            out[11u64 * i + 5u64] = (((t3 >> 7) | (t4 << 4)) & 0xffu32).to_u8()
+            out[11u64 * i + 6u64] = (((t4 >> 4) | (t5 << 7)) & 0xffu32).to_u8()
+            out[11u64 * i + 7u64] = ((t5 >> 1) & 0xffu32).to_u8()
+            out[11u64 * i + 8u64] = (((t5 >> 9) | (t6 << 2)) & 0xffu32).to_u8()
+            out[11u64 * i + 9u64] = (((t6 >> 6) | (t7 << 5)) & 0xffu32).to_u8()
+            out[11u64 * i + 10u64] = ((t7 >> 3) & 0xffu32).to_u8()
+        }
+    } else {
+        for i in 0..128u64 {
+            let a = vals[2u64 * i] & 0xfffu32
+            let b = vals[2u64 * i + 1u64] & 0xfffu32
+            out[3u64 * i + 0u64] = (a & 0xffu32).to_u8()
+            out[3u64 * i + 1u64] = (((a >> 8) | (b << 4)) & 0xffu32).to_u8()
+            out[3u64 * i + 2u64] = ((b >> 4) & 0xffu32).to_u8()
+        }
+    }
+}
+
+@overflow(wrap)
+priv fn mlkem_byte_decode(data: [u8], d: u64, mut vals: [u32]) {
+    if d == 1u64 {
+        for i in 0..32u64 {
+            let b = data[i].to_u32()
+            for j in 0..8u64 {
+                vals[8u64 * i + j] = (b >> j.to_u32()) & 1u32
+            }
+        }
+    } else if d == 4u64 {
+        for i in 0..128u64 {
+            let b = data[i].to_u32()
+            vals[2u64 * i] = b & 0x0fu32
+            vals[2u64 * i + 1u64] = (b >> 4) & 0x0fu32
+        }
+    } else if d == 5u64 {
+        for i in 0..32u64 {
+            let acc = 0u64
+            for b in 0..5u64 {
+                acc |= data[5u64 * i + b].to_u64() << (8u64 * b)
+            }
+            for j in 0..8u64 {
+                vals[8u64 * i + j] = ((acc >> (5u64 * j)) & 0x1fu64).to_u32()
+            }
+        }
+    } else if d == 10u64 {
+        for i in 0..64u64 {
+            let acc = 0u64
+            for b in 0..5u64 {
+                acc |= data[5u64 * i + b].to_u64() << (8u64 * b)
+            }
+            for j in 0..4u64 {
+                vals[4u64 * i + j] = ((acc >> (10u64 * j)) & 0x3ffu64).to_u32()
+            }
+        }
+    } else if d == 11u64 {
+        for i in 0..32u64 {
+            let b0 = data[11u64 * i + 0u64].to_u32()
+            let b1 = data[11u64 * i + 1u64].to_u32()
+            let b2 = data[11u64 * i + 2u64].to_u32()
+            let b3 = data[11u64 * i + 3u64].to_u32()
+            let b4 = data[11u64 * i + 4u64].to_u32()
+            let b5 = data[11u64 * i + 5u64].to_u32()
+            let b6 = data[11u64 * i + 6u64].to_u32()
+            let b7 = data[11u64 * i + 7u64].to_u32()
+            let b8 = data[11u64 * i + 8u64].to_u32()
+            let b9 = data[11u64 * i + 9u64].to_u32()
+            let b10 = data[11u64 * i + 10u64].to_u32()
+            vals[8u64 * i + 0u64] = (b0 | (b1 << 8)) & 0x7ffu32
+            vals[8u64 * i + 1u64] = ((b1 >> 3) | (b2 << 5)) & 0x7ffu32
+            vals[8u64 * i + 2u64] = ((b2 >> 6) | (b3 << 2) | (b4 << 10)) & 0x7ffu32
+            vals[8u64 * i + 3u64] = ((b4 >> 1) | (b5 << 7)) & 0x7ffu32
+            vals[8u64 * i + 4u64] = ((b5 >> 4) | (b6 << 4)) & 0x7ffu32
+            vals[8u64 * i + 5u64] = ((b6 >> 7) | (b7 << 1) | (b8 << 9)) & 0x7ffu32
+            vals[8u64 * i + 6u64] = ((b8 >> 2) | (b9 << 6)) & 0x7ffu32
+            vals[8u64 * i + 7u64] = ((b9 >> 5) | (b10 << 3)) & 0x7ffu32
+        }
+    } else {
+        for i in 0..128u64 {
+            let b0 = data[3u64 * i + 0u64].to_u32()
+            let b1 = data[3u64 * i + 1u64].to_u32()
+            let b2 = data[3u64 * i + 2u64].to_u32()
+            vals[2u64 * i] = mlkem_barrett_reduce(b0 | ((b1 & 0x0fu32) << 8))
+            vals[2u64 * i + 1u64] = mlkem_barrett_reduce((b1 >> 4) | (b2 << 4))
+        }
+    }
+}
+
+@overflow(wrap)
+priv fn mlkem_sample_ntt(rho: [u8], j_idx: u8, i_idx: u8, mut out: [u32]) {
+    let xof = signet.xof.Shake128.new()
+    let coords: [u8; 2] = [j_idx, i_idx]
+    xof.update(rho)
+    xof.update(coords)
+    let block = [0u8; 504]
+    let coeff_idx = 0u64
+    let bytes = 504u64
+    while coeff_idx < 256u64 {
+        xof.squeeze(mut block[0..bytes])
+        let pos = 0u64
+        while pos < bytes && coeff_idx < 256u64 {
+            let b0 = block[pos].to_u32()
+            let b1 = block[pos + 1u64].to_u32()
+            let b2 = block[pos + 2u64].to_u32()
+            pos += 3u64
+            let d1 = b0 | ((b1 & 0x0fu32) << 8)
+            let d2 = (b1 >> 4) | (b2 << 4)
+            if d1 < ML_KEM_Q {
+                out[coeff_idx] = d1
+                coeff_idx += 1u64
+            }
+            if d2 < ML_KEM_Q && coeff_idx < 256u64 {
+                out[coeff_idx] = d2
+                coeff_idx += 1u64
+            }
+        }
+        bytes = 168u64
+    }
+    xof.wipe()
+    signet.wipe(mut block)
+}
+
+@overflow(wrap)
+priv fn mlkem_sample_poly_cbd(seed: [u8], ctr_byte: u8, eta: u64, mut out: [u32]) {
+    let prf_buf = [0u8; 192]
+    let xof = signet.xof.Shake256.new()
+    let ctr: [u8; 1] = [ctr_byte]
+    xof.update(seed)
+    xof.update(ctr)
+    xof.squeeze(mut prf_buf[0 .. 64u64 * eta])
+    xof.wipe()
+
+    if eta == 2u64 {
+        for i in 0..32u64 {
+            let t = std.bytes.load_u32_le(prf_buf, 4u64 * i)
+            let d = (t & 0x5555_5555u32) + ((t >> 1) & 0x5555_5555u32)
+            for j in 0..8u64 {
+                let shift = (4u64 * j).to_u32()
+                let a = (d >> shift) & 0x3u32
+                let b = (d >> (shift + 2u32)) & 0x3u32
+                out[8u64 * i + j] = mlkem_sub_q(a, b)
+            }
+        }
+    } else {
+        for i in 0..64u64 {
+            let b0 = prf_buf[3u64 * i].to_u32()
+            let b1 = prf_buf[3u64 * i + 1u64].to_u32()
+            let b2 = prf_buf[3u64 * i + 2u64].to_u32()
+            let t = b0 | (b1 << 8) | (b2 << 16)
+            let d = (t & 0x0024_9249u32) + ((t >> 1) & 0x0024_9249u32) + ((t >> 2) & 0x0024_9249u32)
+            for j in 0..4u64 {
+                let shift = (6u64 * j).to_u32()
+                let a = (d >> shift) & 0x7u32
+                let b = (d >> (shift + 3u32)) & 0x7u32
+                out[4u64 * i + j] = mlkem_sub_q(a, b)
+            }
+        }
+    }
+    signet.wipe(mut prf_buf)
+}
+
+@overflow(wrap)
+priv fn mlkem_validate_ek(ek: [u8], k: u64) -> () fails { signet.Error } {
+    if ek.len() != 384u64 * k + 32u64 {
+        fail signet.Error.InvalidKey
+    }
+    let bad = 0u32
+    let at = 0u64
+    while at < 384u64 * k {
+        let b0 = ek[at].to_u32()
+        let b1 = ek[at + 1u64].to_u32()
+        let b2 = ek[at + 2u64].to_u32()
+        let lo = b0 | ((b1 & 15u32) << 8u32)
+        let hi = (b1 >> 4u32) | (b2 << 4u32)
+        bad |= (ML_KEM_Q - 1u32 - lo) | (ML_KEM_Q - 1u32 - hi)
+        at += 3u64
+    }
+    if (bad >> 31u32) != 0u32 {
+        fail signet.Error.InvalidKey
+    }
+}
+
+priv fn mlkem_validate_dk(dk: [u8], k: u64) -> () fails { signet.Error } {
+    if dk.len() != 768u64 * k + 96u64 {
+        fail signet.Error.InvalidKey
+    }
+    let ek_slice = dk[384u64 * k .. 768u64 * k + 32u64]
+    let h_stored = dk[768u64 * k + 32u64 .. 768u64 * k + 64u64]
+    let h_actual = signet.hash.sha3_256(ek_slice)
+    if !signet.ct.eq(h_actual, h_stored) {
+        fail signet.Error.InvalidKey
+    }
+}
+
+pub fn ml_kem_check_ek(level: MlKemLevel, ek: [u8]) -> () fails { signet.Error } {
+    match level {
+        .MlKem512 => mlkem_validate_ek(ek, 2u64)?
+        .MlKem768 => mlkem_validate_ek(ek, 3u64)?
+        .MlKem1024 => mlkem_validate_ek(ek, 4u64)?
+    }
+}
+
+pub fn ml_kem_check_dk(level: MlKemLevel, dk: [u8]) -> () fails { signet.Error } {
+    match level {
+        .MlKem512 => mlkem_validate_dk(dk, 2u64)?
+        .MlKem768 => mlkem_validate_dk(dk, 3u64)?
+        .MlKem1024 => mlkem_validate_dk(dk, 4u64)?
+    }
+}
+
+@overflow(wrap)
+priv fn mlkem_keygen_core(d: [u8; 32], z: [u8; 32], k: u64, eta1: u64, mut ek_out: [u8], mut dk_out: [u8]) {
+    let g_hash = signet.hash.Sha3_512.new()
+    let dom: [u8; 1] = [k.to_u8()]
+    g_hash.update(d)
+    g_hash.update(dom)
+    let g_out = g_hash.finalize()
+    g_hash.wipe()
+
+    let rho = [0u8; 32]
+    let sigma = [0u8; 32]
+    for i in 0..32u64 {
+        rho[i] = g_out[i]
+        sigma[i] = g_out[32u64 + i]
+    }
+    signet.wipe(mut g_out)
+
+    let s_hat = [0u32; 1024]
+    for i in 0..k {
+        let lo = 256u64 * i
+        let hi = 256u64 * (i + 1u64)
+        mlkem_sample_poly_cbd(sigma, i.to_u8(), eta1, mut s_hat[lo .. hi])
+        mlkem_ntt_slice(mut s_hat[lo .. hi])
+        mlkem_byte_encode(s_hat[lo .. hi], 12u64, mut dk_out[384u64 * i .. 384u64 * (i + 1u64)])
+    }
+
+    let acc = [0u32; 256]
+    let a_ij = [0u32; 256]
+    for i in 0..k {
+        mlkem_sample_poly_cbd(sigma, (k + i).to_u8(), eta1, mut acc)
+        mlkem_ntt_slice(mut acc)
+        for j in 0..k {
+            mlkem_sample_ntt(rho, j.to_u8(), i.to_u8(), mut a_ij)
+            let s_j = s_hat[256u64 * j .. 256u64 * (j + 1u64)]
+            mlkem_accumulate_ntts(a_ij, s_j, mut acc)
+        }
+        mlkem_reduce_poly(mut acc)
+        mlkem_byte_encode(acc, 12u64, mut ek_out[384u64 * i .. 384u64 * (i + 1u64)])
+    }
+    for i in 0..32u64 {
+        ek_out[384u64 * k + i] = rho[i]
+    }
+
+    let ek_len = 384u64 * k + 32u64
+    for i in 0..ek_len {
+        dk_out[384u64 * k + i] = ek_out[i]
+    }
+    let h_ek = signet.hash.sha3_256(ek_out[0 .. ek_len])
+    for i in 0..32u64 {
+        dk_out[768u64 * k + 32u64 + i] = h_ek[i]
+        dk_out[768u64 * k + 64u64 + i] = z[i]
+    }
+
+    signet.wipe(mut sigma)
+    signet.wipe_u32(mut s_hat)
+    signet.wipe_u32(mut acc)
+    signet.wipe_u32(mut a_ij)
+}
+
+@overflow(wrap)
+priv fn mlkem_kpke_encrypt(
+    ek: [u8],
+    m: [u8; 32],
+    r: [u8],
+    k: u64,
+    eta1: u64,
+    eta2: u64,
+    du: u64,
+    dv: u64,
+    mut ct_out: [u8]
+) {
+    let rho = ek[384u64 * k .. 384u64 * k + 32u64]
+
+    let y_hat = [0u32; 1024]
+    for i in 0..k {
+        let lo = 256u64 * i
+        let hi = 256u64 * (i + 1u64)
+        mlkem_sample_poly_cbd(r, i.to_u8(), eta1, mut y_hat[lo .. hi])
+        mlkem_ntt_slice(mut y_hat[lo .. hi])
+    }
+
+    let acc = [0u32; 256]
+    let poly_a = [0u32; 256]
+    let err_poly = [0u32; 256]
+    let comp = [0u32; 256]
+
+    let c1_poly_bytes = 32u64 * du
+    for i in 0..k {
+        for idx in 0..256u64 { acc[idx] = 0u32 }
+        for j in 0..k {
+            mlkem_sample_ntt(rho, i.to_u8(), j.to_u8(), mut poly_a)
+            let y_j = y_hat[256u64 * j .. 256u64 * (j + 1u64)]
+            mlkem_accumulate_ntts(poly_a, y_j, mut acc)
+        }
+        mlkem_reduce_poly(mut acc)
+        mlkem_inv_ntt_slice(mut acc)
+        mlkem_sample_poly_cbd(r, (k + i).to_u8(), eta2, mut err_poly)
+        for idx in 0..256u64 {
+            let u_coeff = mlkem_add_q(acc[idx], err_poly[idx])
+            comp[idx] = mlkem_compress_u32(u_coeff, du)
+        }
+        mlkem_byte_encode(comp, du, mut ct_out[c1_poly_bytes * i .. c1_poly_bytes * (i + 1u64)])
+    }
+
+    for idx in 0..256u64 { acc[idx] = 0u32 }
+    for j in 0..k {
+        mlkem_byte_decode(ek[384u64 * j .. 384u64 * (j + 1u64)], 12u64, mut poly_a)
+        let y_j = y_hat[256u64 * j .. 256u64 * (j + 1u64)]
+        mlkem_accumulate_ntts(poly_a, y_j, mut acc)
+    }
+    mlkem_reduce_poly(mut acc)
+    mlkem_inv_ntt_slice(mut acc)
+    mlkem_sample_poly_cbd(r, (2u64 * k).to_u8(), eta2, mut err_poly)
+
+    let mu_bits = [0u32; 256]
+    mlkem_byte_decode(m, 1u64, mut mu_bits)
+    for idx in 0..256u64 {
+        let mu = mlkem_decompress_u32(mu_bits[idx], 1u64)
+        let v_coeff = mlkem_add_q(mlkem_add_q(acc[idx], err_poly[idx]), mu)
+        comp[idx] = mlkem_compress_u32(v_coeff, dv)
+    }
+    let c1_total = c1_poly_bytes * k
+    mlkem_byte_encode(comp, dv, mut ct_out[c1_total .. c1_total + 32u64 * dv])
+
+    signet.wipe_u32(mut y_hat)
+    signet.wipe_u32(mut acc)
+    signet.wipe_u32(mut poly_a)
+    signet.wipe_u32(mut err_poly)
+    signet.wipe_u32(mut comp)
+    signet.wipe_u32(mut mu_bits)
+}
+
+@overflow(wrap)
+priv fn mlkem_kpke_decrypt(dk_pke: [u8], ct: [u8], k: u64, du: u64, dv: u64, mut m_out: [u8; 32]) {
+    let c1_poly_bytes = 32u64 * du
+    let acc = [0u32; 256]
+    let u_poly = [0u32; 256]
+    let s_poly = [0u32; 256]
+
+    for i in 0..k {
+        mlkem_byte_decode(ct[c1_poly_bytes * i .. c1_poly_bytes * (i + 1u64)], du, mut u_poly)
+        for idx in 0..256u64 {
+            u_poly[idx] = mlkem_decompress_u32(u_poly[idx], du)
+        }
+        mlkem_ntt_slice(mut u_poly)
+        mlkem_byte_decode(dk_pke[384u64 * i .. 384u64 * (i + 1u64)], 12u64, mut s_poly)
+        mlkem_accumulate_ntts(s_poly, u_poly, mut acc)
+    }
+    mlkem_reduce_poly(mut acc)
+    mlkem_inv_ntt_slice(mut acc)
+
+    let v_poly = [0u32; 256]
+    let c1_total = c1_poly_bytes * k
+    mlkem_byte_decode(ct[c1_total .. c1_total + 32u64 * dv], dv, mut v_poly)
+    for idx in 0..256u64 {
+        let v_coeff = mlkem_decompress_u32(v_poly[idx], dv)
+        let w_coeff = mlkem_sub_q(v_coeff, acc[idx])
+        v_poly[idx] = mlkem_compress_u32(w_coeff, 1u64)
+    }
+    mlkem_byte_encode(v_poly, 1u64, mut m_out)
+
+    signet.wipe_u32(mut acc)
+    signet.wipe_u32(mut u_poly)
+    signet.wipe_u32(mut s_poly)
+    signet.wipe_u32(mut v_poly)
+}
+
+priv fn mlkem_encaps_core(
+    ek: [u8],
+    m: [u8; 32],
+    k: u64,
+    eta1: u64,
+    eta2: u64,
+    du: u64,
+    dv: u64,
+    mut ct_out: [u8]
+) -> [u8; 32] fails { signet.Error } {
+    mlkem_validate_ek(ek, k)?
+    let h_ek = signet.hash.sha3_256(ek)
+
+    let g_hash = signet.hash.Sha3_512.new()
+    g_hash.update(m)
+    g_hash.update(h_ek)
+    let g_out = g_hash.finalize()
+    g_hash.wipe()
+
+    let ss = [0u8; 32]
+    for i in 0..32u64 { ss[i] = g_out[i] }
+    mlkem_kpke_encrypt(ek, m, g_out[32..64], k, eta1, eta2, du, dv, mut ct_out)
+    signet.wipe(mut g_out)
+    ss
+}
+
+priv fn mlkem_decaps_core(
+    dk: [u8],
+    ct: [u8],
+    k: u64,
+    eta1: u64,
+    eta2: u64,
+    du: u64,
+    dv: u64
+) -> [u8; 32] fails { signet.Error } {
+    let ct_len = 32u64 * (du * k + dv)
+    if ct.len() != ct_len {
+        fail signet.Error.InvalidLength
+    }
+    mlkem_validate_dk(dk, k)?
+
+    let dk_pke = dk[0 .. 384u64 * k]
+    let ek_pke = dk[384u64 * k .. 768u64 * k + 32u64]
+    let h = dk[768u64 * k + 32u64 .. 768u64 * k + 64u64]
+    let z = dk[768u64 * k + 64u64 .. 768u64 * k + 96u64]
+
+    let m_prime = [0u8; 32]
+    mlkem_kpke_decrypt(dk_pke, ct, k, du, dv, mut m_prime)
+
+    let g_hash = signet.hash.Sha3_512.new()
+    g_hash.update(m_prime)
+    g_hash.update(h)
+    let g_out = g_hash.finalize()
+    g_hash.wipe()
+
+    let k_bar = [0u8; 32]
+    let j_xof = signet.xof.Shake256.new()
+    j_xof.update(z)
+    j_xof.update(ct)
+    j_xof.squeeze(mut k_bar)
+    j_xof.wipe()
+
+    let c_prime_buf = [0u8; 1568]
+    mlkem_kpke_encrypt(ek_pke, m_prime, g_out[32..64], k, eta1, eta2, du, dv, mut c_prime_buf[0 .. ct_len])
+
+    let matched = signet.ct.eq(ct, c_prime_buf[0 .. ct_len])
+    let (match_bit, _) = std.u64.carrying_add(0u64, 0u64, matched)
+    let ss = k_bar
+    signet.ct.cmov_bytes(match_bit, mut ss, g_out[0..32])
+
+    signet.wipe(mut m_prime)
+    signet.wipe(mut g_out)
+    signet.wipe(mut k_bar)
+    signet.wipe(mut c_prime_buf)
+    ss
+}
+
+pub fn ml_kem_512_keygen(d: [u8; 32], z: [u8; 32], mut ek_out: [u8; 800], mut dk_out: [u8; 1632]) {
+    mlkem_keygen_core(d, z, 2u64, 3u64, mut ek_out, mut dk_out)
+}
+
+pub fn ml_kem_512_encaps(ek: [u8; 800], m: [u8; 32], mut ct_out: [u8; 768]) -> [u8; 32] fails { signet.Error } {
+    mlkem_encaps_core(ek, m, 2u64, 3u64, 2u64, 10u64, 4u64, mut ct_out)?
+}
+
+pub fn ml_kem_512_decaps(dk: [u8; 1632], ct: [u8; 768]) -> [u8; 32] fails { signet.Error } {
+    mlkem_decaps_core(dk, ct, 2u64, 3u64, 2u64, 10u64, 4u64)?
+}
+
+pub fn ml_kem_768_keygen(d: [u8; 32], z: [u8; 32], mut ek_out: [u8; 1184], mut dk_out: [u8; 2400]) {
+    mlkem_keygen_core(d, z, 3u64, 2u64, mut ek_out, mut dk_out)
+}
+
+pub fn ml_kem_768_encaps(ek: [u8; 1184], m: [u8; 32], mut ct_out: [u8; 1088]) -> [u8; 32] fails { signet.Error } {
+    mlkem_encaps_core(ek, m, 3u64, 2u64, 2u64, 10u64, 4u64, mut ct_out)?
+}
+
+pub fn ml_kem_768_decaps(dk: [u8; 2400], ct: [u8; 1088]) -> [u8; 32] fails { signet.Error } {
+    mlkem_decaps_core(dk, ct, 3u64, 2u64, 2u64, 10u64, 4u64)?
+}
+
+pub fn ml_kem_1024_keygen(d: [u8; 32], z: [u8; 32], mut ek_out: [u8; 1568], mut dk_out: [u8; 3168]) {
+    mlkem_keygen_core(d, z, 4u64, 2u64, mut ek_out, mut dk_out)
+}
+
+pub fn ml_kem_1024_encaps(ek: [u8; 1568], m: [u8; 32], mut ct_out: [u8; 1568]) -> [u8; 32] fails { signet.Error } {
+    mlkem_encaps_core(ek, m, 4u64, 2u64, 2u64, 11u64, 5u64, mut ct_out)?
+}
+
+pub fn ml_kem_1024_decaps(dk: [u8; 3168], ct: [u8; 1568]) -> [u8; 32] fails { signet.Error } {
+    mlkem_decaps_core(dk, ct, 4u64, 2u64, 2u64, 11u64, 5u64)?
+}
+
+pub struct MlKem512EncapsKey {
+    priv raw: [u8; 800]
+}
+
+pub fn MlKem512EncapsKey.from_bytes(raw: [u8; 800]) -> MlKem512EncapsKey fails { signet.Error } {
+    mlkem_validate_ek(raw, 2u64)?
+    let copied = [0u8; 800]
+    for i in 0..800u64 { copied[i] = raw[i] }
+    MlKem512EncapsKey { raw: copied }
+}
+
+pub fn MlKem512EncapsKey.as_bytes(ek: MlKem512EncapsKey) -> [u8] from { ek } {
+    ek.raw
+}
+
+pub fn MlKem512EncapsKey.encaps(ek: MlKem512EncapsKey, m: [u8; 32], mut ct_out: [u8; 768]) -> [u8; 32] fails { signet.Error } {
+    ml_kem_512_encaps(ek.raw, m, mut ct_out)?
+}
+
+pub struct MlKem512DecapsKey {
+    priv raw: [u8; 1632]
+}
+
+pub fn MlKem512DecapsKey.keygen(d: [u8; 32], z: [u8; 32]) -> (MlKem512EncapsKey, MlKem512DecapsKey) {
+    let ek_raw = [0u8; 800]
+    let dk_raw = [0u8; 1632]
+    ml_kem_512_keygen(d, z, mut ek_raw, mut dk_raw)
+    (MlKem512EncapsKey { raw: ek_raw }, MlKem512DecapsKey { raw: dk_raw })
+}
+
+pub fn MlKem512DecapsKey.from_bytes(raw: [u8; 1632]) -> MlKem512DecapsKey fails { signet.Error } {
+    mlkem_validate_dk(raw, 2u64)?
+    let copied = [0u8; 1632]
+    for i in 0..1632u64 { copied[i] = raw[i] }
+    MlKem512DecapsKey { raw: copied }
+}
+
+pub fn MlKem512DecapsKey.as_bytes(dk: MlKem512DecapsKey) -> [u8] from { dk } {
+    dk.raw
+}
+
+pub fn MlKem512DecapsKey.encaps_key_bytes(dk: MlKem512DecapsKey) -> [u8] from { dk } {
+    dk.raw[768..1568]
+}
+
+pub fn MlKem512DecapsKey.decaps(dk: MlKem512DecapsKey, ct: [u8; 768]) -> [u8; 32] fails { signet.Error } {
+    ml_kem_512_decaps(dk.raw, ct)?
+}
+
+pub fn MlKem512DecapsKey.wipe(mut dk: MlKem512DecapsKey) {
+    signet.wipe(mut dk.raw)
+}
+
+impl signet.SecretBytes for MlKem512DecapsKey {
+    @inline fn as_secret_bytes(x: Self) -> [u8] { x.raw }
+}
+
+impl signet.Wipe for MlKem512DecapsKey {
+    @inline fn wipe_in_place(mut x: Self) { signet.wipe(mut x.raw) }
+    @inline fn wipe_blank() -> Self { MlKem512DecapsKey { raw: [0u8; 1632] } }
+    @inline fn wipe_move(mut src: Self, mut dst: Self) {
+        for i in 0..1632u64 { dst.raw[i] = src.raw[i] }
+        signet.wipe(mut src.raw)
+    }
+}
+
+pub struct MlKem768EncapsKey {
+    priv raw: [u8; 1184]
+}
+
+pub fn MlKem768EncapsKey.from_bytes(raw: [u8; 1184]) -> MlKem768EncapsKey fails { signet.Error } {
+    mlkem_validate_ek(raw, 3u64)?
+    let copied = [0u8; 1184]
+    for i in 0..1184u64 { copied[i] = raw[i] }
+    MlKem768EncapsKey { raw: copied }
+}
+
+pub fn MlKem768EncapsKey.as_bytes(ek: MlKem768EncapsKey) -> [u8] from { ek } {
+    ek.raw
+}
+
+pub fn MlKem768EncapsKey.encaps(ek: MlKem768EncapsKey, m: [u8; 32], mut ct_out: [u8; 1088]) -> [u8; 32] fails { signet.Error } {
+    ml_kem_768_encaps(ek.raw, m, mut ct_out)?
+}
+
+pub struct MlKem768DecapsKey {
+    priv raw: [u8; 2400]
+}
+
+pub fn MlKem768DecapsKey.keygen(d: [u8; 32], z: [u8; 32]) -> (MlKem768EncapsKey, MlKem768DecapsKey) {
+    let ek_raw = [0u8; 1184]
+    let dk_raw = [0u8; 2400]
+    ml_kem_768_keygen(d, z, mut ek_raw, mut dk_raw)
+    (MlKem768EncapsKey { raw: ek_raw }, MlKem768DecapsKey { raw: dk_raw })
+}
+
+pub fn MlKem768DecapsKey.from_bytes(raw: [u8; 2400]) -> MlKem768DecapsKey fails { signet.Error } {
+    mlkem_validate_dk(raw, 3u64)?
+    let copied = [0u8; 2400]
+    for i in 0..2400u64 { copied[i] = raw[i] }
+    MlKem768DecapsKey { raw: copied }
+}
+
+pub fn MlKem768DecapsKey.as_bytes(dk: MlKem768DecapsKey) -> [u8] from { dk } {
+    dk.raw
+}
+
+pub fn MlKem768DecapsKey.encaps_key_bytes(dk: MlKem768DecapsKey) -> [u8] from { dk } {
+    dk.raw[1152..2336]
+}
+
+pub fn MlKem768DecapsKey.decaps(dk: MlKem768DecapsKey, ct: [u8; 1088]) -> [u8; 32] fails { signet.Error } {
+    ml_kem_768_decaps(dk.raw, ct)?
+}
+
+pub fn MlKem768DecapsKey.wipe(mut dk: MlKem768DecapsKey) {
+    signet.wipe(mut dk.raw)
+}
+
+impl signet.SecretBytes for MlKem768DecapsKey {
+    @inline fn as_secret_bytes(x: Self) -> [u8] { x.raw }
+}
+
+impl signet.Wipe for MlKem768DecapsKey {
+    @inline fn wipe_in_place(mut x: Self) { signet.wipe(mut x.raw) }
+    @inline fn wipe_blank() -> Self { MlKem768DecapsKey { raw: [0u8; 2400] } }
+    @inline fn wipe_move(mut src: Self, mut dst: Self) {
+        for i in 0..2400u64 { dst.raw[i] = src.raw[i] }
+        signet.wipe(mut src.raw)
+    }
+}
+
+pub struct MlKem1024EncapsKey {
+    priv raw: [u8; 1568]
+}
+
+pub fn MlKem1024EncapsKey.from_bytes(raw: [u8; 1568]) -> MlKem1024EncapsKey fails { signet.Error } {
+    mlkem_validate_ek(raw, 4u64)?
+    let copied = [0u8; 1568]
+    for i in 0..1568u64 { copied[i] = raw[i] }
+    MlKem1024EncapsKey { raw: copied }
+}
+
+pub fn MlKem1024EncapsKey.as_bytes(ek: MlKem1024EncapsKey) -> [u8] from { ek } {
+    ek.raw
+}
+
+pub fn MlKem1024EncapsKey.encaps(ek: MlKem1024EncapsKey, m: [u8; 32], mut ct_out: [u8; 1568]) -> [u8; 32] fails { signet.Error } {
+    ml_kem_1024_encaps(ek.raw, m, mut ct_out)?
+}
+
+pub struct MlKem1024DecapsKey {
+    priv raw: [u8; 3168]
+}
+
+pub fn MlKem1024DecapsKey.keygen(d: [u8; 32], z: [u8; 32]) -> (MlKem1024EncapsKey, MlKem1024DecapsKey) {
+    let ek_raw = [0u8; 1568]
+    let dk_raw = [0u8; 3168]
+    ml_kem_1024_keygen(d, z, mut ek_raw, mut dk_raw)
+    (MlKem1024EncapsKey { raw: ek_raw }, MlKem1024DecapsKey { raw: dk_raw })
+}
+
+pub fn MlKem1024DecapsKey.from_bytes(raw: [u8; 3168]) -> MlKem1024DecapsKey fails { signet.Error } {
+    mlkem_validate_dk(raw, 4u64)?
+    let copied = [0u8; 3168]
+    for i in 0..3168u64 { copied[i] = raw[i] }
+    MlKem1024DecapsKey { raw: copied }
+}
+
+pub fn MlKem1024DecapsKey.as_bytes(dk: MlKem1024DecapsKey) -> [u8] from { dk } {
+    dk.raw
+}
+
+pub fn MlKem1024DecapsKey.encaps_key_bytes(dk: MlKem1024DecapsKey) -> [u8] from { dk } {
+    dk.raw[1536..3104]
+}
+
+pub fn MlKem1024DecapsKey.decaps(dk: MlKem1024DecapsKey, ct: [u8; 1568]) -> [u8; 32] fails { signet.Error } {
+    ml_kem_1024_decaps(dk.raw, ct)?
+}
+
+pub fn MlKem1024DecapsKey.wipe(mut dk: MlKem1024DecapsKey) {
+    signet.wipe(mut dk.raw)
+}
+
+impl signet.SecretBytes for MlKem1024DecapsKey {
+    @inline fn as_secret_bytes(x: Self) -> [u8] { x.raw }
+}
+
+impl signet.Wipe for MlKem1024DecapsKey {
+    @inline fn wipe_in_place(mut x: Self) { signet.wipe(mut x.raw) }
+    @inline fn wipe_blank() -> Self { MlKem1024DecapsKey { raw: [0u8; 3168] } }
+    @inline fn wipe_move(mut src: Self, mut dst: Self) {
+        for i in 0..3168u64 { dst.raw[i] = src.raw[i] }
+        signet.wipe(mut src.raw)
+    }
+}

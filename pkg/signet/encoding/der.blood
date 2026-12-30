@@ -1,0 +1,150 @@
+namespace signet.encoding
+
+@derive(Copy)
+pub struct DerReader {
+    priv data: [u8]
+    priv pos: u64
+}
+
+pub fn DerReader.new(data: [u8]) -> DerReader from { data } {
+    DerReader { data: data, pos: 0u64 }
+}
+
+pub fn DerReader.is_empty(r: DerReader) -> bool { r.pos == r.data.len() }
+pub fn DerReader.remaining(r: DerReader) -> u64 { r.data.len() - r.pos }
+pub fn DerReader.expect_empty(r: DerReader) -> () fails { signet.Error } {
+    if !r.is_empty() { fail signet.Error.InvalidEncoding }
+}
+pub fn DerReader.peek_tag(r: DerReader) -> Option<u8> {
+    if r.is_empty() { .None } else { .Some(r.data[r.pos]) }
+}
+
+pub fn DerReader.read_any_tlv(mut r: DerReader) -> (u8, [u8]) from { r } fails { signet.Error } {
+    if r.remaining() < 2u64 { fail signet.Error.InvalidEncoding }
+    let tag = r.data[r.pos]
+    if (tag & 0x1fu8) == 0x1fu8 { fail signet.Error.InvalidEncoding }
+    r.pos += 1u64
+    let first = r.data[r.pos]
+    r.pos += 1u64
+    let len = 0u64
+    if first < 0x80u8 {
+        len = first.to_u64()
+    } else {
+        let count = (first & 0x7fu8).to_u64()
+        if count == 0u64 || count > 8u64 || count > r.remaining() { fail signet.Error.InvalidEncoding }
+        if r.data[r.pos] == 0u8 { fail signet.Error.InvalidEncoding }
+        for _ in 0..count {
+            len = (len << 8u64) | r.data[r.pos].to_u64()
+            r.pos += 1u64
+        }
+        if len < 128u64 { fail signet.Error.InvalidEncoding }
+    }
+    if len > r.remaining() { fail signet.Error.InvalidEncoding }
+    let start = r.pos
+    r.pos += len
+    let body = r.data[start..r.pos]
+    if tag == 0x02u8 {
+        if len == 0u64 { fail signet.Error.InvalidEncoding }
+        if len > 1u64 && ((body[0u64] == 0u8 && (body[1u64] & 0x80u8) == 0u8) || (body[0u64] == 0xffu8 && (body[1u64] & 0x80u8) != 0u8)) { fail signet.Error.InvalidEncoding }
+    } else if tag == 0x03u8 {
+        if len == 0u64 || body[0u64] > 7u8 { fail signet.Error.InvalidEncoding }
+        let unused = body[0u64]
+        if len == 1u64 && unused != 0u8 { fail signet.Error.InvalidEncoding }
+        if unused != 0u8 && (body[len - 1u64] & ((1u8 << unused) - 1u8)) != 0u8 { fail signet.Error.InvalidEncoding }
+    } else if tag == 0x05u8 {
+        if len != 0u64 { fail signet.Error.InvalidEncoding }
+    } else if tag == 0x06u8 {
+        if len == 0u64 { fail signet.Error.InvalidEncoding }
+        let component_start = true
+        for byte in body {
+            if component_start && byte == 0x80u8 { fail signet.Error.InvalidEncoding }
+            component_start = (byte & 0x80u8) == 0u8
+        }
+        if !component_start { fail signet.Error.InvalidEncoding }
+    }
+    (tag, body)
+}
+
+pub fn DerReader.read_tlv(mut r: DerReader, expected_tag: u8) -> [u8] from { r } fails { signet.Error } {
+    let (tag, body) = r.read_any_tlv()?
+    if tag != expected_tag { fail signet.Error.InvalidEncoding }
+    body
+}
+pub fn DerReader.read_sequence(mut r: DerReader) -> DerReader from { r } fails { signet.Error } {
+    DerReader.new(r.read_tlv(0x30u8)?)
+}
+pub fn DerReader.read_octet_string(mut r: DerReader) -> [u8] from { r } fails { signet.Error } {
+    r.read_tlv(0x04u8)?
+}
+pub fn DerReader.read_oid(mut r: DerReader) -> [u8] from { r } fails { signet.Error } {
+    r.read_tlv(0x06u8)?
+}
+pub fn DerReader.read_null(mut r: DerReader) -> () fails { signet.Error } {
+    if r.read_tlv(0x05u8)?.len() != 0u64 { fail signet.Error.InvalidEncoding }
+}
+pub fn DerReader.read_bit_string_bytes(mut r: DerReader) -> [u8] from { r } fails { signet.Error } {
+    let body = r.read_tlv(0x03u8)?
+    if body.len() == 0u64 || body[0] != 0u8 { fail signet.Error.InvalidEncoding }
+    body[1u64..body.len()]
+}
+pub fn DerReader.read_uint_bytes(mut r: DerReader) -> [u8] from { r } fails { signet.Error } {
+    let body = r.read_tlv(0x02u8)?
+    if body.len() == 0u64 || (body[0] & 0x80u8) != 0u8 { fail signet.Error.InvalidEncoding }
+    if body.len() > 1u64 && body[0] == 0u8 {
+        if (body[1u64] & 0x80u8) == 0u8 { fail signet.Error.InvalidEncoding }
+        return body[1u64..body.len()]
+    }
+    body
+}
+pub fn DerReader.read_integer_u32(mut r: DerReader) -> u32 fails { signet.Error } {
+    let body = r.read_uint_bytes()?
+    if body.len() > 4u64 { fail signet.Error.InvalidEncoding }
+    let value = 0u32
+    for b in body { value = (value << 8u32) | b.to_u32() }
+    value
+}
+
+pub struct DerBuf { priv bytes: Vec<u8> }
+pub fn DerBuf.new() -> DerBuf { DerBuf { bytes: Vec.new() } }
+pub fn DerBuf.with_capacity(cap: u64) -> DerBuf { DerBuf { bytes: Vec.with_capacity(cap) } }
+pub fn DerBuf.write_tlv(mut b: DerBuf, tag: u8, body: [u8]) {
+    b.bytes.push(tag)
+    let n = body.len()
+    if n < 128u64 { b.bytes.push(n.to_u8()) } else {
+        let count = 0u64
+        let v = n
+        while v != 0u64 { count += 1u64; v = v >> 8u64 }
+        b.bytes.push(0x80u8 | count.to_u8())
+        let i = count
+        while i > 0u64 { i -= 1u64; b.bytes.push((n >> (i * 8u64)).to_u8()) }
+    }
+    for x in body { b.bytes.push(x) }
+}
+pub fn DerBuf.write_uint_bytes(mut b: DerBuf, be_unsigned: [u8]) {
+    let start = 0u64
+    while start < be_unsigned.len() && be_unsigned[start] == 0u8 { start += 1u64 }
+    let body: Vec<u8> = Vec.with_capacity(be_unsigned.len() - start + 1u64)
+    if start == be_unsigned.len() { body.push(0u8) } else {
+        if (be_unsigned[start] & 0x80u8) != 0u8 { body.push(0u8) }
+        for x in be_unsigned[start..be_unsigned.len()] { body.push(x) }
+    }
+    b.write_tlv(0x02u8, body)
+    body.zeroize()
+}
+pub fn DerBuf.write_integer_u32(mut b: DerBuf, v: u32) {
+    let bytes = [(v >> 24u32).to_u8(), (v >> 16u32).to_u8(), (v >> 8u32).to_u8(), v.to_u8()]
+    b.write_uint_bytes(bytes)
+}
+pub fn DerBuf.write_octet_string(mut b: DerBuf, body: [u8]) { b.write_tlv(0x04u8, body) }
+pub fn DerBuf.write_bit_string_bytes(mut b: DerBuf, body: [u8]) {
+    let bits: Vec<u8> = Vec.with_capacity(body.len() + 1u64)
+    bits.push(0u8)
+    for x in body { bits.push(x) }
+    b.write_tlv(0x03u8, bits)
+    bits.zeroize()
+}
+pub fn DerBuf.write_oid(mut b: DerBuf, oid: [u8]) { b.write_tlv(0x06u8, oid) }
+pub fn DerBuf.write_null(mut b: DerBuf) { b.write_tlv(0x05u8, b"") }
+pub fn DerBuf.write_sequence(mut b: DerBuf, body: [u8]) { b.write_tlv(0x30u8, body) }
+pub fn DerBuf.into_bytes(move b: DerBuf) -> Vec<u8> { b.bytes }
+pub fn DerBuf.wipe(mut b: DerBuf) { signet.wipe(mut b.bytes) }

@@ -1,0 +1,905 @@
+namespace signet.pqc
+
+priv const mldsa_q: u32 = 8380417u32
+
+priv const mldsa_zetas: [u32; 256] = [
+    1, 4808194, 3765607, 3761513, 5178923, 5496691, 5234739, 5178987,
+    7778734, 3542485, 2682288, 2129892, 3764867, 7375178, 557458, 7159240,
+    5010068, 4317364, 2663378, 6705802, 4855975, 7946292, 676590, 7044481,
+    5152541, 1714295, 2453983, 1460718, 7737789, 4795319, 2815639, 2283733,
+    3602218, 3182878, 2740543, 4793971, 5269599, 2101410, 3704823, 1159875,
+    394148, 928749, 1095468, 4874037, 2071829, 4361428, 3241972, 2156050,
+    3415069, 1759347, 7562881, 4805951, 3756790, 6444618, 6663429, 4430364,
+    5483103, 3192354, 556856, 3870317, 2917338, 1853806, 3345963, 1858416,
+    3073009, 1277625, 5744944, 3852015, 4183372, 5157610, 5258977, 8106357,
+    2508980, 2028118, 1937570, 4564692, 2811291, 5396636, 7270901, 4158088,
+    1528066, 482649, 1148858, 5418153, 7814814, 169688, 2462444, 5046034,
+    4213992, 4892034, 1987814, 5183169, 1736313, 235407, 5130263, 3258457,
+    5801164, 1787943, 5989328, 6125690, 3482206, 4197502, 7080401, 6018354,
+    7062739, 2461387, 3035980, 621164, 3901472, 7153756, 2925816, 3374250,
+    1356448, 5604662, 2683270, 5601629, 4912752, 2312838, 7727142, 7921254,
+    348812, 8052569, 1011223, 6026202, 4561790, 6458164, 6143691, 1744507,
+    1753, 6444997, 5720892, 6924527, 2660408, 6600190, 8321269, 2772600,
+    1182243, 87208, 636927, 4415111, 4423672, 6084020, 5095502, 4663471,
+    8352605, 822541, 1009365, 5926272, 6400920, 1596822, 4423473, 4620952,
+    6695264, 4969849, 2678278, 4611469, 4829411, 635956, 8129971, 5925040,
+    4234153, 6607829, 2192938, 6653329, 2387513, 4768667, 8111961, 5199961,
+    3747250, 2296099, 1239911, 4541938, 3195676, 2642980, 1254190, 8368000,
+    2998219, 141835, 8291116, 2513018, 7025525, 613238, 7070156, 6161950,
+    7921677, 6458423, 4040196, 4908348, 2039144, 6500539, 7561656, 6201452,
+    6757063, 2105286, 6006015, 6346610, 586241, 7200804, 527981, 5637006,
+    6903432, 1994046, 2491325, 6987258, 507927, 7192532, 7655613, 6545891,
+    5346675, 8041997, 2647994, 3009748, 5767564, 4148469, 749577, 4357667,
+    3980599, 2569011, 6764887, 1723229, 1665318, 2028038, 1163598, 5011144,
+    3994671, 8368538, 7009900, 3020393, 3363542, 214880, 545376, 7609976,
+    3105558, 7277073, 508145, 7826699, 860144, 3430436, 140244, 6866265,
+    6195333, 3123762, 2358373, 6187330, 5365997, 6663603, 2926054, 7987710,
+    8077412, 3531229, 4405932, 4606686, 1900052, 7598542, 1054478, 7648983,
+]
+
+@derive(Copy)
+priv struct mldsa_Params {
+    priv k: u8
+    priv l: u8
+    priv eta: u32
+    priv tau: u32
+    priv beta: u32
+    priv gamma1: u32
+    priv gamma2: u32
+    priv omega: u64
+    priv challenge_bytes: u64
+    priv eta_bits: u32
+    priv z_bits: u32
+    priv w1_bits: u32
+}
+
+priv const mldsa_44: mldsa_Params = mldsa_Params {
+    k: 4, l: 4, eta: 2, tau: 39, beta: 78, gamma1: 131072, gamma2: 95232,
+    omega: 80, challenge_bytes: 32, eta_bits: 3, z_bits: 18, w1_bits: 6,
+}
+priv const mldsa_65: mldsa_Params = mldsa_Params {
+    k: 6, l: 5, eta: 4, tau: 49, beta: 196, gamma1: 524288, gamma2: 261888,
+    omega: 55, challenge_bytes: 48, eta_bits: 4, z_bits: 20, w1_bits: 4,
+}
+priv const mldsa_87: mldsa_Params = mldsa_Params {
+    k: 8, l: 7, eta: 2, tau: 60, beta: 120, gamma1: 524288, gamma2: 261888,
+    omega: 75, challenge_bytes: 64, eta_bits: 3, z_bits: 20, w1_bits: 4,
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn mldsa_reduce(x: u32) -> u32 {
+    let t = x - mldsa_q
+    t + (mldsa_q & signet.ct.mask_u32(t >> 31u32))
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn mldsa_add(a: u32, b: u32) -> u32 { mldsa_reduce(a + b) }
+
+@inline(always)
+@overflow(wrap)
+priv fn mldsa_sub(a: u32, b: u32) -> u32 { mldsa_reduce(a + mldsa_q - b) }
+
+@inline(always)
+@overflow(wrap)
+priv fn mldsa_residue64(x: u64) -> u32 {
+    let quotient = x.mul_hi(2201172575745u64)
+    (x - quotient * mldsa_q.to_u64()).to_u32()
+}
+
+@inline(always)
+priv fn mldsa_reduce64(x: u64) -> u32 {
+    mldsa_reduce(mldsa_residue64(x))
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn mldsa_mul(a: u32, b: u32) -> u32 {
+    mldsa_reduce64(a.to_u64() * b.to_u64())
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn mldsa_ntt_pair(mut a: [u32; 256], j: u64, len: u64, zeta: u32) {
+    let t = mldsa_residue64(zeta.to_u64() * a[j + len].to_u64())
+    let lo = a[j]
+    a[j + len] = lo + 2u32 * mldsa_q - t
+    a[j] = lo + t
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn mldsa_ntt_layer(mut a: [u32; 256], len: u64, first: u64) {
+    let index = first
+    let start = 0u64
+    while start < 256u64 {
+        let zeta = mldsa_zetas[index]
+        index += 1u64
+        if len >= 4u64 {
+            let j = start
+            while j < start + len {
+                mldsa_ntt_pair(mut a, j, len, zeta)
+                mldsa_ntt_pair(mut a, j + 1u64, len, zeta)
+                mldsa_ntt_pair(mut a, j + 2u64, len, zeta)
+                mldsa_ntt_pair(mut a, j + 3u64, len, zeta)
+                j += 4u64
+            }
+        } else {
+            for j in start..start + len { mldsa_ntt_pair(mut a, j, len, zeta) }
+        }
+        start += len << 1u64
+    }
+}
+
+@overflow(wrap)
+priv fn mldsa_ntt(mut a: [u32; 256]) {
+    mldsa_ntt_layer(mut a, 128u64, 1u64)
+    mldsa_ntt_layer(mut a, 64u64, 2u64)
+    mldsa_ntt_layer(mut a, 32u64, 4u64)
+    mldsa_ntt_layer(mut a, 16u64, 8u64)
+    mldsa_ntt_layer(mut a, 8u64, 16u64)
+    mldsa_ntt_layer(mut a, 4u64, 32u64)
+    mldsa_ntt_layer(mut a, 2u64, 64u64)
+    mldsa_ntt_layer(mut a, 1u64, 128u64)
+    for i in 0..256u64 {
+        let x = a[i]
+        a[i] = mldsa_reduce(x - (x >> 23u32) * mldsa_q)
+    }
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn mldsa_invntt_pair(mut a: [u32; 256], j: u64, len: u64, zeta: u32, bound: u32) {
+    let lo = a[j]
+    let hi = a[j + len]
+    a[j] = lo + hi
+    a[j + len] = mldsa_residue64(zeta.to_u64() * (lo + bound - hi).to_u64())
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn mldsa_invntt_layer(mut a: [u32; 256], len: u64, first: u64) {
+    let index = first
+    let start = 0u64
+    let bound = len.to_u32() * mldsa_q
+    while start < 256u64 {
+        let zeta = mldsa_q - mldsa_zetas[index]
+        index -= 1u64
+        if len >= 4u64 {
+            let j = start
+            while j < start + len {
+                mldsa_invntt_pair(mut a, j, len, zeta, bound)
+                mldsa_invntt_pair(mut a, j + 1u64, len, zeta, bound)
+                mldsa_invntt_pair(mut a, j + 2u64, len, zeta, bound)
+                mldsa_invntt_pair(mut a, j + 3u64, len, zeta, bound)
+                j += 4u64
+            }
+        } else {
+            for j in start..start + len { mldsa_invntt_pair(mut a, j, len, zeta, bound) }
+        }
+        start += len << 1u64
+    }
+}
+
+priv fn mldsa_invntt(mut a: [u32; 256]) {
+    mldsa_invntt_layer(mut a, 1u64, 255u64)
+    mldsa_invntt_layer(mut a, 2u64, 127u64)
+    mldsa_invntt_layer(mut a, 4u64, 63u64)
+    mldsa_invntt_layer(mut a, 8u64, 31u64)
+    mldsa_invntt_layer(mut a, 16u64, 15u64)
+    mldsa_invntt_layer(mut a, 32u64, 7u64)
+    mldsa_invntt_layer(mut a, 64u64, 3u64)
+    mldsa_invntt_layer(mut a, 128u64, 1u64)
+    for i in 0..256u64 { a[i] = mldsa_mul(a[i], 8347681u32) }
+}
+
+priv fn mldsa_product(c: [u32; 256], a: [u32; 256], mut out: [u32; 256]) {
+    for i in 0..256u64 { out[i] = mldsa_mul(c[i], a[i]) }
+    mldsa_invntt(mut out)
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn mldsa_power2round(r: u32) -> (u32, u32) {
+    let high = (r + 4095u32) >> 13u32
+    (high, mldsa_sub(r, high << 13u32))
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn mldsa_high(r: u32, gamma2: u32) -> u32 {
+    let t = (r + 127u32) >> 7u32
+    if gamma2 == 95232u32 {
+        let hi = (t * 11275u32 + (1u32 << 23u32)) >> 24u32
+        hi & signet.ct.mask_u32(signet.ct.lt_u32(hi, 44u32))
+    } else {
+        ((t * 1025u32 + (1u32 << 21u32)) >> 22u32) & 15u32
+    }
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn mldsa_decompose(r: u32, gamma2: u32) -> (u32, u32) {
+    let high = mldsa_high(r, gamma2)
+    (high, mldsa_sub(r, high * (gamma2 << 1u32)))
+}
+
+@inline(always)
+priv fn mldsa_make_hint(z: u32, r: u32, gamma2: u32) -> u32 {
+    signet.ct.eq_u32(mldsa_high(r, gamma2), mldsa_high(mldsa_add(r, z), gamma2)) ^ 1u32
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn mldsa_use_hint(h: u32, r: u32, gamma2: u32) -> u32 {
+    let (hi, lo) = mldsa_decompose(r, gamma2)
+    let max = if gamma2 == 95232u32 { 43u32 } else { 15u32 }
+    let up = (hi + 1u32) & signet.ct.mask_u32(signet.ct.lt_u32(hi, max))
+    let down = signet.ct.select_u32(signet.ct.is_zero_u32(hi), max + 1u32, hi) - 1u32
+    let pos = signet.ct.lt_u32(lo, 4190209u32) & (signet.ct.is_zero_u32(lo) ^ 1u32)
+    signet.ct.select_u32(h, signet.ct.select_u32(pos, up, down), hi)
+}
+
+@inline(always)
+priv fn mldsa_outside(x: u32, bound: u32) -> u32 {
+    (signet.ct.lt_u32(x, bound) | signet.ct.gt_u32(x, mldsa_q - bound)) ^ 1u32
+}
+
+priv fn mldsa_pack(a: [u32; 256], width: u32, offset: u32, mut out: [u8]) {
+    let acc = 0u32
+    let used = 0u32
+    let at = 0u64
+    for i in 0..256u64 {
+        let v = if offset == 0u32 { a[i] } else { mldsa_sub(offset, a[i]) }
+        acc |= v << used
+        used += width
+        while used >= 8u32 {
+            out[at] = acc.to_u8()
+            at += 1u64
+            acc >>= 8u32
+            used -= 8u32
+        }
+    }
+}
+
+priv fn mldsa_unpack(src: [u8], width: u32, offset: u32, max: u32, mut out: [u32; 256]) -> u32 {
+    let acc = 0u32
+    let used = 0u32
+    let at = 0u64
+    let bad = 0u32
+    let mask = (1u32 << width) - 1u32
+    for i in 0..256u64 {
+        while used < width {
+            acc |= src[at].to_u32() << used
+            at += 1u64
+            used += 8u32
+        }
+        let v = acc & mask
+        acc >>= width
+        used -= width
+        if max != mask { bad |= signet.ct.gt_u32(v, max) }
+        out[i] = if offset == 0u32 { v } else { mldsa_sub(offset, v) }
+    }
+    bad
+}
+
+priv fn mldsa_rej_ntt(rho: [u8], col: u8, row: u8, mut a: [u32; 256]) {
+    let x = signet.xof.Shake128.new()
+    x.update(rho)
+    x.update([col, row])
+    let block = [0u8; 841]
+    let n = 0u64
+    let bytes = 840u64
+    while n < 256u64 {
+        x.squeeze(mut block[0..bytes])
+        let at = 0u64
+        while at < bytes && n < 256u64 {
+            let v = std.bytes.load_u32_le(block, at) & 0x7f_ffffu32
+            if v < mldsa_q {
+                a[n] = v
+                n += 1u64
+            }
+            at += 3u64
+        }
+        bytes = 168u64
+    }
+}
+
+@overflow(wrap)
+priv fn mldsa_matrix_dot(a: [[u32; 256]; 7], v: [[u32; 256]; 7], cols: u64, mut out: [u32; 256]) {
+    let sum = [0u64; 256]
+    for j in 0..cols {
+        for i in 0..256u64 { sum[i] += a[j][i].to_u64() * v[j][i].to_u64() }
+    }
+    for i in 0..256u64 { out[i] = mldsa_reduce64(sum[i]) }
+    signet.wipe_u64(mut sum)
+}
+
+priv fn mldsa_matrix_row(rho: [u8], row: u64, cols: u64, v: [[u32; 256]; 7], mut out: [u32; 256]) {
+    let a = [[0u32; 256]; 7]
+    for j in 0..cols { mldsa_rej_ntt(rho, j.to_u8(), row.to_u8(), mut a[j]) }
+    mldsa_matrix_dot(a, v, cols, mut out)
+}
+
+@overflow(wrap)
+priv fn mldsa_rej_small(seed: [u8], nonce: u64, eta: u32, mut out: [u32; 256]) {
+    let x = signet.xof.Shake256.new()
+    x.update(seed)
+    x.update([nonce.to_u8(), (nonce >> 8u64).to_u8()])
+    let block = [0u8; 136]
+    let limit = if eta == 2u32 { 15u32 } else { 9u32 }
+    let n = 0u64
+    while n < 256u64 {
+        x.squeeze(mut block)
+        let i = 0u64
+        while i < 272u64 && n < 256u64 {
+            let v = ((block[i >> 1u64].to_u32()) >> ((i.to_u32() & 1u32) << 2u32)) & 15u32
+            if v < limit {
+                let t = if eta == 2u32 { v - ((v * 13u32) >> 6u32) * 5u32 } else { v }
+                out[n] = mldsa_sub(eta, t)
+                n += 1u64
+            }
+            i += 1u64
+        }
+    }
+    signet.wipe(mut block)
+    x.wipe()
+}
+
+priv fn mldsa_expand_mask(seed: [u8; 64], nonce: u64, p: mldsa_Params, mut out: [u32; 256]) {
+    let x = signet.xof.Shake256.new()
+    x.update(seed)
+    x.update([nonce.to_u8(), (nonce >> 8u64).to_u8()])
+    let bytes = [0u8; 640]
+    let len = 32u64 * p.z_bits.to_u64()
+    x.squeeze(mut bytes[0..len])
+    let _ = mldsa_unpack(bytes[0..len], p.z_bits, p.gamma1, 2u32 * p.gamma1 - 1u32, mut out)
+    signet.wipe(mut bytes)
+    x.wipe()
+}
+
+@overflow(wrap)
+priv fn mldsa_sample_ball(seed: [u8], tau: u32, mut out: [u32; 256]) -> u32 {
+    let x = signet.xof.Shake256.new()
+    x.update(seed)
+    let bytes = [0u8; 221]
+    x.squeeze(mut bytes)
+    x.wipe()
+    let signs = std.bytes.load_u64_le(bytes, 0u64)
+    let positive = [0u64; 4]
+    let negative = [0u64; 4]
+    let first = 256u32 - tau
+    let pos = first
+    for i in 8..221u64 {
+        let b = bytes[i].to_u32()
+        let take = signet.ct.lt_u32(pos, 256u32) & (signet.ct.lt_u32(pos, b) ^ 1u32)
+        let pick = b >> 6u32
+        let dest = pos >> 6u32
+        let b_shift = (b & 63u32).to_u64()
+        let d_shift = (pos & 63u32).to_u64()
+        let bm = 1u64 << b_shift
+        let old_pos = 0u64
+        let old_neg = 0u64
+        for j in 0..4u64 {
+            let select = signet.ct.eq_u32(j.to_u32(), pick).to_u64()
+            old_pos |= select & (positive[j] >> b_shift)
+            old_neg |= select & (negative[j] >> b_shift)
+        }
+        let neg = (signs >> (pos - first).to_u64()) & 1u64
+        for j in 0..4u64 {
+            let dst = signet.ct.mask_u64((take & signet.ct.eq_u32(j.to_u32(), dest)).to_u64())
+            let src = signet.ct.mask_u64((take & signet.ct.eq_u32(j.to_u32(), pick)).to_u64())
+            positive[j] = ((positive[j] | (((old_pos & 1u64) << d_shift) & dst)) & ~(bm & src))
+                | (((neg ^ 1u64) << b_shift) & src)
+            negative[j] = ((negative[j] | (((old_neg & 1u64) << d_shift) & dst)) & ~(bm & src))
+                | ((neg << b_shift) & src)
+        }
+        pos += take
+    }
+    for i in 0..256u64 {
+        let bit = i & 63u64
+        out[i] = ((positive[i >> 6u64] >> bit) & 1u64).to_u32()
+            + ((negative[i >> 6u64] >> bit) & 1u64).to_u32() * (mldsa_q - 1u32)
+    }
+    signet.wipe(mut bytes)
+    signet.wipe_u64(mut positive)
+    signet.wipe_u64(mut negative)
+    signet.ct.lt_u32(pos, 256u32)
+}
+
+priv fn mldsa_sample_public_ball(seed: [u8], tau: u32, mut out: [u32; 256]) -> bool {
+    let x = signet.xof.Shake256.new()
+    x.update(seed)
+    let bytes = [0u8; 221]
+    x.squeeze(mut bytes)
+    x.wipe()
+    let signs = std.bytes.load_u64_le(bytes, 0u64)
+    let picked = 0u64
+    let pos = 256u64 - tau.to_u64()
+    let at = 8u64
+    while at < 221u64 && pos < 256u64 {
+        let b = bytes[at].to_u64()
+        if b <= pos {
+            out[pos] = out[b]
+            out[b] = if ((signs >> picked) & 1u64) == 0u64 { 1u32 } else { mldsa_q - 1u32 }
+            picked += 1u64
+            pos += 1u64
+        }
+        at += 1u64
+    }
+    signet.wipe(mut bytes)
+    pos == 256u64
+}
+
+priv fn mldsa_keygen(p: mldsa_Params, xi: [u8; 32], mut pk: [u8], mut sk: [u8]) {
+    let seeds = [0u8; 128]
+    let h = signet.xof.Shake256.new()
+    h.update(xi)
+    h.update([p.k, p.l])
+    h.squeeze(mut seeds)
+    h.wipe()
+
+    let l = p.l.to_u64()
+    let k = p.k.to_u64()
+    let eta_bytes = 32u64 * p.eta_bits.to_u64()
+    let s2_start = 128u64 + l * eta_bytes
+    let t0_start = s2_start + k * eta_bytes
+    let s1 = [[0u32; 256]; 7]
+    for i in 0..32u64 {
+        pk[i] = seeds[i]
+        sk[i] = seeds[i]
+        sk[32u64 + i] = seeds[96u64 + i]
+    }
+    for j in 0..l {
+        mldsa_rej_small(seeds[32..96u64], j, p.eta, mut s1[j])
+        let at = 128u64 + j * eta_bytes
+        mldsa_pack(s1[j], p.eta_bits, p.eta, mut sk[at..at + eta_bytes])
+        mldsa_ntt(mut s1[j])
+    }
+
+    let s2 = [0u32; 256]
+    let t0 = [0u32; 256]
+    let t1 = [0u32; 256]
+    for i in 0..k {
+        mldsa_rej_small(seeds[32..96u64], l + i, p.eta, mut s2)
+        let at_s2 = s2_start + i * eta_bytes
+        mldsa_pack(s2, p.eta_bits, p.eta, mut sk[at_s2..at_s2 + eta_bytes])
+        mldsa_matrix_row(seeds[0..32u64], i, l, s1, mut t1)
+        mldsa_invntt(mut t1)
+        for j in 0..256u64 {
+            let (high, low) = mldsa_power2round(mldsa_add(t1[j], s2[j]))
+            t1[j] = high
+            t0[j] = low
+        }
+        let at_pk = 32u64 + 320u64 * i
+        let at_t0 = t0_start + 416u64 * i
+        mldsa_pack(t1, 10u32, 0u32, mut pk[at_pk..at_pk + 320u64])
+        mldsa_pack(t0, 13u32, 4096u32, mut sk[at_t0..at_t0 + 416u64])
+    }
+    signet.xof.shake256(pk, mut sk[64..128u64])
+    for j in 0..l { signet.wipe_u32(mut s1[j]) }
+    signet.wipe_u32(mut s2)
+    signet.wipe_u32(mut t0)
+    signet.wipe_u32(mut t1)
+    signet.wipe(mut seeds)
+}
+
+priv fn mldsa_message(tr: [u8], msg: [u8], ctx: [u8], external: bool, mut mu: [u8; 64]) {
+    let x = signet.xof.Shake256.new()
+    x.update(tr)
+    if external {
+        x.update([0u8, ctx.len().to_u8()])
+        x.update(ctx)
+    }
+    x.update(msg)
+    x.squeeze(mut mu)
+    x.wipe()
+}
+
+priv fn mldsa_pack_hints(hints: [[u32; 256]; 8], p: mldsa_Params, mut out: [u8]) {
+    for i in 0..p.omega { out[i] = 0u8 }
+    let at = 0u64
+    for i in 0..p.k.to_u64() {
+        for j in 0..256u64 {
+            if hints[i][j] != 0u32 {
+                out[at] = j.to_u8()
+                at += 1u64
+            }
+        }
+        out[p.omega + i] = at.to_u8()
+    }
+}
+
+priv fn mldsa_unpack_hints(encoded: [u8], p: mldsa_Params, mut hints: [[u32; 256]; 8]) -> bool {
+    let at = 0u64
+    for i in 0..p.k.to_u64() {
+        let end = encoded[p.omega + i].to_u64()
+        if end < at || end > p.omega { return false }
+        let prev = -1i32
+        while at < end {
+            let j = encoded[at]
+            if j.to_i32() <= prev { return false }
+            hints[i][j.to_u64()] = 1u32
+            prev = j.to_i32()
+            at += 1u64
+        }
+    }
+    for i in at..p.omega {
+        if encoded[i] != 0u8 { return false }
+    }
+    true
+}
+
+@overflow(wrap)
+priv fn mldsa_sign_attempt(p: mldsa_Params, a_mat: [[[u32; 256]; 7]; 8], seed: [u8; 64], mu: [u8; 64],
+    nonce: u64, s1: [[u32; 256]; 7], s2: [[u32; 256]; 8], t0: [[u32; 256]; 8], mut sig: [u8]) -> u32 {
+    let l = p.l.to_u64()
+    let k = p.k.to_u64()
+    let y = [[0u32; 256]; 7]
+    let yhat = [[0u32; 256]; 7]
+    for j in 0..l {
+        mldsa_expand_mask(seed, nonce + j, p, mut y[j])
+        for i in 0..256u64 { yhat[j][i] = y[j][i] }
+        mldsa_ntt(mut yhat[j])
+    }
+
+    let hash = signet.xof.Shake256.new()
+    hash.update(mu)
+    let w = [[0u32; 256]; 8]
+    let scratch = [0u32; 256]
+    let encoded = [0u8; 192]
+    let w_bytes = 32u64 * p.w1_bits.to_u64()
+    for i in 0..k {
+        mldsa_matrix_dot(a_mat[i], yhat, l, mut w[i])
+        mldsa_invntt(mut w[i])
+        for j in 0..256u64 { scratch[j] = mldsa_high(w[i][j], p.gamma2) }
+        mldsa_pack(scratch, p.w1_bits, 0u32, mut encoded[0..w_bytes])
+        hash.update(encoded[0..w_bytes])
+    }
+    for j in 0..l { signet.wipe_u32(mut yhat[j]) }
+    signet.wipe(mut encoded)
+    let commitment = [0u8; 64]
+    hash.squeeze(mut commitment[0..p.challenge_bytes])
+    hash.wipe()
+    let c = [0u32; 256]
+    let sample_failed = mldsa_sample_ball(commitment[0..p.challenge_bytes], p.tau, mut c)
+    mldsa_ntt(mut c)
+
+    let bad = 0u32
+    let weight = 0u32
+    for i in 0..l {
+        mldsa_product(c, s1[i], mut scratch)
+        for j in 0..256u64 {
+            let z = mldsa_add(y[i][j], scratch[j])
+            bad |= mldsa_outside(z, p.gamma1 - p.beta)
+            y[i][j] = z
+        }
+    }
+    let ct0 = [0u32; 256]
+    for i in 0..k {
+        mldsa_product(c, s2[i], mut scratch)
+        mldsa_product(c, t0[i], mut ct0)
+        for j in 0..256u64 {
+            let r = mldsa_sub(w[i][j], scratch[j])
+            let (_, low) = mldsa_decompose(r, p.gamma2)
+            bad |= mldsa_outside(low, p.gamma2 - p.beta)
+            let ct = ct0[j]
+            bad |= mldsa_outside(ct, p.gamma2)
+            let hint = mldsa_make_hint(mldsa_sub(0u32, ct), mldsa_add(r, ct), p.gamma2)
+            w[i][j] = hint
+            weight += hint
+        }
+    }
+    let status = (bad | signet.ct.gt_u32(weight, p.omega.to_u32())) | (sample_failed << 1u32)
+    if status == 0u32 {
+        for i in 0..p.challenge_bytes { sig[i] = commitment[i] }
+        let z_bytes = 32u64 * p.z_bits.to_u64()
+        for i in 0..l {
+            let at = p.challenge_bytes + i * z_bytes
+            mldsa_pack(y[i], p.z_bits, p.gamma1, mut sig[at..at + z_bytes])
+        }
+        let at = p.challenge_bytes + l * z_bytes
+        mldsa_pack_hints(w, p, mut sig[at..at + p.omega + k])
+    }
+    for i in 0..l { signet.wipe_u32(mut y[i]) }
+    for i in 0..k { signet.wipe_u32(mut w[i]) }
+    signet.wipe_u32(mut c)
+    signet.wipe_u32(mut ct0)
+    signet.wipe_u32(mut scratch)
+    signet.wipe(mut commitment)
+    status
+}
+
+priv fn mldsa_sign_mu(p: mldsa_Params, sk: [u8], mu: [u8; 64], rnd: [u8; 32], mut sig: [u8]) -> () fails { signet.Error } {
+    let x = signet.xof.Shake256.new()
+    x.update(sk[32..64u64])
+    x.update(rnd)
+    x.update(mu)
+    let seed = [0u8; 64]
+    x.squeeze(mut seed)
+    x.wipe()
+
+    let l = p.l.to_u64()
+    let k = p.k.to_u64()
+    let eta_bytes = 32u64 * p.eta_bits.to_u64()
+    let s1 = [[0u32; 256]; 7]
+    let s2 = [[0u32; 256]; 8]
+    let t0 = [[0u32; 256]; 8]
+    let at = 128u64
+    let invalid = 0u32
+    for i in 0..l {
+        invalid |= mldsa_unpack(sk[at..at + eta_bytes], p.eta_bits, p.eta, 2u32 * p.eta, mut s1[i])
+        mldsa_ntt(mut s1[i])
+        at += eta_bytes
+    }
+    for i in 0..k {
+        invalid |= mldsa_unpack(sk[at..at + eta_bytes], p.eta_bits, p.eta, 2u32 * p.eta, mut s2[i])
+        mldsa_ntt(mut s2[i])
+        at += eta_bytes
+    }
+    for i in 0..k {
+        let _ = mldsa_unpack(sk[at..at + 416u64], 13u32, 4096u32, 8191u32, mut t0[i])
+        mldsa_ntt(mut t0[i])
+        at += 416u64
+    }
+
+    let status = 1u32
+    if invalid == 0u32 {
+        let a_mat = [[[0u32; 256]; 7]; 8]
+        for i in 0..k {
+            for j in 0..l {
+                mldsa_rej_ntt(sk[0..32u64], j.to_u8(), i.to_u8(), mut a_mat[i][j])
+            }
+        }
+        let nonce = 0u64
+        for _ in 0..814u64 {
+            status = mldsa_sign_attempt(p, a_mat, seed, mu, nonce, s1, s2, t0, mut sig)
+            if status != 1u32 { break }
+            nonce += l
+        }
+    }
+    for i in 0..l { signet.wipe_u32(mut s1[i]) }
+    for i in 0..k {
+        signet.wipe_u32(mut s2[i])
+        signet.wipe_u32(mut t0[i])
+    }
+    signet.wipe(mut seed)
+    if invalid != 0u32 { fail signet.Error.InvalidKey }
+    if status != 0u32 { fail signet.Error.LimitExceeded }
+}
+
+priv fn mldsa_sign_message(p: mldsa_Params, sk: [u8], msg: [u8], ctx: [u8], external: bool,
+    rnd: [u8; 32], mut sig: [u8]) -> () fails { signet.Error } {
+    if external && ctx.len() > 255u64 { fail signet.Error.InvalidLength }
+    let mu = [0u8; 64]
+    mldsa_message(sk[64..128u64], msg, ctx, external, mut mu)
+    let result = try mldsa_sign_mu(p, sk, mu, rnd, mut sig)
+    signet.wipe(mut mu)
+    match result {
+        .Ok(_) => {},
+        .Err(err) => { fail err },
+    }
+}
+
+priv fn mldsa_verify_mu(p: mldsa_Params, pk: [u8], mu: [u8; 64], sig: [u8]) -> () fails { signet.Error } {
+    let k = p.k.to_u64()
+    let l = p.l.to_u64()
+    let z_bytes = 32u64 * p.z_bits.to_u64()
+    let hint_at = p.challenge_bytes + l * z_bytes
+    let hint = [[0u32; 256]; 8]
+    if !mldsa_unpack_hints(sig[hint_at..hint_at + p.omega + k], p, mut hint) { fail signet.Error.AuthFailed }
+
+    let z = [[0u32; 256]; 7]
+    let bad = 0u32
+    for i in 0..l {
+        let at = p.challenge_bytes + i * z_bytes
+        let _ = mldsa_unpack(sig[at..at + z_bytes], p.z_bits, p.gamma1, 2u32 * p.gamma1 - 1u32, mut z[i])
+        for j in 0..256u64 { bad |= mldsa_outside(z[i][j], p.gamma1 - p.beta) }
+        mldsa_ntt(mut z[i])
+    }
+    if bad != 0u32 { fail signet.Error.AuthFailed }
+
+    let hash = signet.xof.Shake256.new()
+    hash.update(mu)
+    let c = [0u32; 256]
+    if !mldsa_sample_public_ball(sig[0..p.challenge_bytes], p.tau, mut c) {
+        signet.wipe_u32(mut c)
+        hash.wipe()
+        fail signet.Error.AuthFailed
+    }
+    mldsa_ntt(mut c)
+    let w = [0u32; 256]
+    let t1 = [0u32; 256]
+    let encoded = [0u8; 192]
+    let w_bytes = 32u64 * p.w1_bits.to_u64()
+    for i in 0..k {
+        mldsa_matrix_row(pk[0..32u64], i, l, z, mut w)
+        let at = 32u64 + i * 320u64
+        let _ = mldsa_unpack(pk[at..at + 320u64], 10u32, 0u32, 1023u32, mut t1)
+        for j in 0..256u64 { t1[j] <<= 13u32 }
+        mldsa_ntt(mut t1)
+        for j in 0..256u64 { w[j] = mldsa_sub(w[j], mldsa_mul(c[j], t1[j])) }
+        mldsa_invntt(mut w)
+        for j in 0..256u64 {
+            w[j] = if hint[i][j] == 0u32 { mldsa_high(w[j], p.gamma2) }
+                else { mldsa_use_hint(1u32, w[j], p.gamma2) }
+        }
+        mldsa_pack(w, p.w1_bits, 0u32, mut encoded[0..w_bytes])
+        hash.update(encoded[0..w_bytes])
+    }
+    let commitment = [0u8; 64]
+    hash.squeeze(mut commitment[0..p.challenge_bytes])
+    hash.wipe()
+    if !signet.ct.eq(sig[0..p.challenge_bytes], commitment[0..p.challenge_bytes]) { fail signet.Error.AuthFailed }
+}
+
+priv fn mldsa_verify_message(p: mldsa_Params, pk: [u8], msg: [u8], ctx: [u8], external: bool,
+    sig: [u8]) -> () fails { signet.Error } {
+    if external && ctx.len() > 255u64 { fail signet.Error.InvalidLength }
+    let tr = [0u8; 64]
+    signet.xof.shake256(pk, mut tr)
+    let mu = [0u8; 64]
+    mldsa_message(tr, msg, ctx, external, mut mu)
+    let result = try mldsa_verify_mu(p, pk, mu, sig)
+    signet.wipe(mut mu)
+    match result {
+        .Ok(_) => {},
+        .Err(err) => { fail err },
+    }
+}
+
+pub fn ml_dsa_44_keygen(xi: [u8; 32], mut pk_out: [u8; 1312], mut sk_out: [u8; 2560]) {
+    mldsa_keygen(mldsa_44, xi, mut pk_out, mut sk_out)
+}
+
+pub fn ml_dsa_44_sign(sk: [u8; 2560], msg: [u8], ctx: [u8], rnd: [u8; 32], mut sig_out: [u8; 2420]) -> () fails { signet.Error } {
+    mldsa_sign_message(mldsa_44, sk, msg, ctx, true, rnd, mut sig_out)?
+}
+
+pub fn ml_dsa_44_sign_deterministic(sk: [u8; 2560], msg: [u8], ctx: [u8], mut sig_out: [u8; 2420]) -> () fails { signet.Error } {
+    ml_dsa_44_sign(sk, msg, ctx, [0u8; 32], mut sig_out)?
+}
+
+pub fn ml_dsa_44_verify(pk: [u8; 1312], msg: [u8], ctx: [u8], sig: [u8; 2420]) -> () fails { signet.Error } {
+    mldsa_verify_message(mldsa_44, pk, msg, ctx, true, sig)?
+}
+
+pub fn ml_dsa_44_sign_internal(sk: [u8; 2560], m_prime: [u8], rnd: [u8; 32], mut sig_out: [u8; 2420]) -> () fails { signet.Error } {
+    mldsa_sign_message(mldsa_44, sk, m_prime, b"", false, rnd, mut sig_out)?
+}
+
+pub fn ml_dsa_44_verify_internal(pk: [u8; 1312], m_prime: [u8], sig: [u8; 2420]) -> () fails { signet.Error } {
+    mldsa_verify_message(mldsa_44, pk, m_prime, b"", false, sig)?
+}
+
+pub fn ml_dsa_44_sign_mu_internal(sk: [u8; 2560], mu: [u8; 64], rnd: [u8; 32], mut sig_out: [u8; 2420]) -> () fails { signet.Error } {
+    mldsa_sign_mu(mldsa_44, sk, mu, rnd, mut sig_out)?
+}
+
+pub fn ml_dsa_44_verify_mu_internal(pk: [u8; 1312], mu: [u8; 64], sig: [u8; 2420]) -> () fails { signet.Error } {
+    mldsa_verify_mu(mldsa_44, pk, mu, sig)?
+}
+
+pub fn ml_dsa_65_keygen(xi: [u8; 32], mut pk_out: [u8; 1952], mut sk_out: [u8; 4032]) {
+    mldsa_keygen(mldsa_65, xi, mut pk_out, mut sk_out)
+}
+
+pub fn ml_dsa_65_sign(sk: [u8; 4032], msg: [u8], ctx: [u8], rnd: [u8; 32], mut sig_out: [u8; 3309]) -> () fails { signet.Error } {
+    mldsa_sign_message(mldsa_65, sk, msg, ctx, true, rnd, mut sig_out)?
+}
+
+pub fn ml_dsa_65_sign_deterministic(sk: [u8; 4032], msg: [u8], ctx: [u8], mut sig_out: [u8; 3309]) -> () fails { signet.Error } {
+    ml_dsa_65_sign(sk, msg, ctx, [0u8; 32], mut sig_out)?
+}
+
+pub fn ml_dsa_65_verify(pk: [u8; 1952], msg: [u8], ctx: [u8], sig: [u8; 3309]) -> () fails { signet.Error } {
+    mldsa_verify_message(mldsa_65, pk, msg, ctx, true, sig)?
+}
+
+pub fn ml_dsa_65_sign_internal(sk: [u8; 4032], m_prime: [u8], rnd: [u8; 32], mut sig_out: [u8; 3309]) -> () fails { signet.Error } {
+    mldsa_sign_message(mldsa_65, sk, m_prime, b"", false, rnd, mut sig_out)?
+}
+
+pub fn ml_dsa_65_verify_internal(pk: [u8; 1952], m_prime: [u8], sig: [u8; 3309]) -> () fails { signet.Error } {
+    mldsa_verify_message(mldsa_65, pk, m_prime, b"", false, sig)?
+}
+
+pub fn ml_dsa_65_sign_mu_internal(sk: [u8; 4032], mu: [u8; 64], rnd: [u8; 32], mut sig_out: [u8; 3309]) -> () fails { signet.Error } {
+    mldsa_sign_mu(mldsa_65, sk, mu, rnd, mut sig_out)?
+}
+
+pub fn ml_dsa_65_verify_mu_internal(pk: [u8; 1952], mu: [u8; 64], sig: [u8; 3309]) -> () fails { signet.Error } {
+    mldsa_verify_mu(mldsa_65, pk, mu, sig)?
+}
+
+pub fn ml_dsa_87_keygen(xi: [u8; 32], mut pk_out: [u8; 2592], mut sk_out: [u8; 4896]) {
+    mldsa_keygen(mldsa_87, xi, mut pk_out, mut sk_out)
+}
+
+pub fn ml_dsa_87_sign(sk: [u8; 4896], msg: [u8], ctx: [u8], rnd: [u8; 32], mut sig_out: [u8; 4627]) -> () fails { signet.Error } {
+    mldsa_sign_message(mldsa_87, sk, msg, ctx, true, rnd, mut sig_out)?
+}
+
+pub fn ml_dsa_87_sign_deterministic(sk: [u8; 4896], msg: [u8], ctx: [u8], mut sig_out: [u8; 4627]) -> () fails { signet.Error } {
+    ml_dsa_87_sign(sk, msg, ctx, [0u8; 32], mut sig_out)?
+}
+
+pub fn ml_dsa_87_verify(pk: [u8; 2592], msg: [u8], ctx: [u8], sig: [u8; 4627]) -> () fails { signet.Error } {
+    mldsa_verify_message(mldsa_87, pk, msg, ctx, true, sig)?
+}
+
+pub fn ml_dsa_87_sign_internal(sk: [u8; 4896], m_prime: [u8], rnd: [u8; 32], mut sig_out: [u8; 4627]) -> () fails { signet.Error } {
+    mldsa_sign_message(mldsa_87, sk, m_prime, b"", false, rnd, mut sig_out)?
+}
+
+pub fn ml_dsa_87_verify_internal(pk: [u8; 2592], m_prime: [u8], sig: [u8; 4627]) -> () fails { signet.Error } {
+    mldsa_verify_message(mldsa_87, pk, m_prime, b"", false, sig)?
+}
+
+pub fn ml_dsa_87_sign_mu_internal(sk: [u8; 4896], mu: [u8; 64], rnd: [u8; 32], mut sig_out: [u8; 4627]) -> () fails { signet.Error } {
+    mldsa_sign_mu(mldsa_87, sk, mu, rnd, mut sig_out)?
+}
+
+pub fn ml_dsa_87_verify_mu_internal(pk: [u8; 2592], mu: [u8; 64], sig: [u8; 4627]) -> () fails { signet.Error } {
+    mldsa_verify_mu(mldsa_87, pk, mu, sig)?
+}
+
+test "ML-DSA coefficient rounding and hints match FIPS 204 across the field" {
+    let bad = 0u32
+    for r in 0..mldsa_q {
+        let (hi, lo) = mldsa_power2round(r)
+        bad |= hi ^ ((r + 4095u32) >> 13u32)
+        bad |= mldsa_add(hi << 13u32, lo) ^ r
+    }
+    for gamma in [95232u32, 261888u32] {
+        let step = gamma * 2u32
+        let modulus = if gamma == 95232u32 { 44u32 } else { 16u32 }
+        let expect_hi = 0u32
+        let plus_hi = 0u32
+        let minus_hi = 0u32
+        let hi_boundary = gamma + 1u32
+        let plus_boundary = 1u32
+        let minus_boundary = 2u32 * gamma + 1u32
+        for r in 0..mldsa_q {
+            if r == hi_boundary {
+                expect_hi += 1u32
+                if expect_hi == modulus { expect_hi = 0u32 }
+                hi_boundary += step
+            }
+            if r == plus_boundary && r < mldsa_q - gamma {
+                plus_hi += 1u32
+                if plus_hi == modulus { plus_hi = 0u32 }
+                plus_boundary += step
+            }
+            if r == minus_boundary {
+                minus_hi += 1u32
+                if minus_hi == modulus { minus_hi = 0u32 }
+                minus_boundary += step
+            }
+            let (hi, lo) = mldsa_decompose(r, gamma)
+            let diff = r + mldsa_q - expect_hi * step
+            let expect_lo = if diff >= mldsa_q { diff - mldsa_q } else { diff }
+            let up = if expect_hi + 1u32 == modulus { 0u32 } else { expect_hi + 1u32 }
+            let down = if expect_hi == 0u32 { modulus - 1u32 } else { expect_hi - 1u32 }
+            let with_hint = if expect_lo != 0u32 && expect_lo < 4190209u32 { up } else { down }
+            bad |= hi ^ expect_hi
+            bad |= lo ^ expect_lo
+            bad |= mldsa_use_hint(0u32, r, gamma) ^ expect_hi
+            bad |= mldsa_use_hint(1u32, r, gamma) ^ with_hint
+            bad |= mldsa_make_hint(gamma, r, gamma) ^ (if plus_hi != expect_hi { 1u32 } else { 0u32 })
+            bad |= mldsa_make_hint(mldsa_q - gamma, r, gamma) ^ (if minus_hi != expect_hi { 1u32 } else { 0u32 })
+        }
+    }
+    assert bad == 0u32
+}
+
+test "ML-DSA norm bounds are strict on both sides of zero" {
+    for bound in [130994u32, 524092u32, 524168u32, 95154u32, 261692u32, 261768u32, 95232u32, 261888u32] {
+        assert mldsa_outside(0u32, bound) == 0u32
+        assert mldsa_outside(bound - 1u32, bound) == 0u32
+        assert mldsa_outside(mldsa_q - bound + 1u32, bound) == 0u32
+        assert mldsa_outside(bound, bound) == 1u32
+        assert mldsa_outside(mldsa_q - bound, bound) == 1u32
+    }
+}

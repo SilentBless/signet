@@ -1,0 +1,331 @@
+namespace signet.encoding
+
+@derive(Copy, Eq, Show)
+pub enum KeyAlgorithm {
+    Ed25519
+    X25519
+    EcP256
+    EcP384
+    EcSecp256k1
+    RsaEncryption
+    MlKem512
+    MlKem768
+    MlKem1024
+    MlDsa44
+    MlDsa65
+    MlDsa87
+}
+
+priv fn pkix_oid(alg: KeyAlgorithm) -> Vec<u8> {
+    match alg {
+        .Ed25519 => b"\x2b\x65\x70".to_vec(),
+        .X25519 => b"\x2b\x65\x6e".to_vec(),
+        .EcP256 | .EcP384 | .EcSecp256k1 => b"\x2a\x86\x48\xce\x3d\x02\x01".to_vec(),
+        .RsaEncryption => b"\x2a\x86\x48\x86\xf7\x0d\x01\x01\x01".to_vec(),
+        .MlKem512 => b"\x60\x86\x48\x01\x65\x03\x04\x04\x01".to_vec(),
+        .MlKem768 => b"\x60\x86\x48\x01\x65\x03\x04\x04\x02".to_vec(),
+        .MlKem1024 => b"\x60\x86\x48\x01\x65\x03\x04\x04\x03".to_vec(),
+        .MlDsa44 => b"\x60\x86\x48\x01\x65\x03\x04\x03\x11".to_vec(),
+        .MlDsa65 => b"\x60\x86\x48\x01\x65\x03\x04\x03\x12".to_vec(),
+        .MlDsa87 => b"\x60\x86\x48\x01\x65\x03\x04\x03\x13".to_vec()
+    }
+}
+priv fn pkix_curve_oid(alg: KeyAlgorithm) -> Vec<u8> {
+    match alg {
+        .EcP256 => b"\x2a\x86\x48\xce\x3d\x03\x01\x07".to_vec(),
+        .EcP384 => b"\x2b\x81\x04\x00\x22".to_vec(),
+        .EcSecp256k1 => b"\x2b\x81\x04\x00\x0a".to_vec(),
+        _ => Vec.new()
+    }
+}
+priv fn pkix_curve(oid: [u8]) -> KeyAlgorithm fails { signet.Error } {
+    for alg in [KeyAlgorithm.EcP256, .EcP384, .EcSecp256k1] {
+        if oid.eq(pkix_curve_oid(alg)) { return alg }
+    }
+    fail signet.Error.InvalidEncoding
+}
+priv fn pkix_read_alg(mut r: DerReader) -> KeyAlgorithm fails { signet.Error } {
+    let seq = r.read_sequence()?
+    let oid = seq.read_oid()?.to_vec()
+    if oid.eq(pkix_oid(.EcP256)) {
+        let alg = pkix_curve(seq.read_oid()?)?
+        seq.expect_empty()?
+        return alg
+    }
+    for alg in [KeyAlgorithm.Ed25519, .X25519, .RsaEncryption, .MlKem512, .MlKem768, .MlKem1024, .MlDsa44, .MlDsa65, .MlDsa87] {
+        if oid.eq(pkix_oid(alg)) {
+            if alg == .RsaEncryption { seq.read_null()? }
+            seq.expect_empty()?
+            return alg
+        }
+    }
+    fail signet.Error.InvalidEncoding
+}
+priv fn pkix_write_alg(mut b: DerBuf, alg: KeyAlgorithm) {
+    let inner = DerBuf.new()
+    inner.write_oid(pkix_oid(alg))
+    if alg == .RsaEncryption { inner.write_null() }
+    let curve = pkix_curve_oid(alg)
+    if curve.len() != 0u64 { inner.write_oid(curve) }
+    let bytes = inner.into_bytes()
+    b.write_sequence(bytes)
+}
+
+@derive(Copy)
+pub struct SpkiInfo { pub alg: KeyAlgorithm, pub public_key: [u8] }
+pub fn spki_parse(der: [u8]) -> SpkiInfo from { der } fails { signet.Error } {
+    let outer = DerReader.new(der)
+    let seq = outer.read_sequence()?
+    outer.expect_empty()?
+    let alg = pkix_read_alg(mut seq)?
+    let key_len = seq.read_bit_string_bytes()?.len()
+    let end = der.len() - seq.remaining()
+    seq.expect_empty()?
+    SpkiInfo { alg: alg, public_key: der[end - key_len..end] }
+}
+pub fn spki_encode_alloc(alg: KeyAlgorithm, public_key: [u8]) -> Vec<u8> fails { signet.Error } {
+    if public_key.len() > std.u64.MAX - 64u64 { fail signet.Error.LimitExceeded }
+    let seq = DerBuf.new()
+    pkix_write_alg(mut seq, alg)
+    seq.write_bit_string_bytes(public_key)
+    let body = seq.into_bytes()
+    let out = DerBuf.new()
+    out.write_sequence(body)
+    out.into_bytes()
+}
+
+@derive(Copy)
+pub struct Pkcs8Info { pub version: u32, pub alg: KeyAlgorithm, pub private_key: [u8], pub public_key: Option<[u8]> }
+priv fn pkix_der_set_lt(a: [u8], b: [u8]) -> bool {
+    let n = std.num.min(a.len(), b.len())
+    for i in 0..n {
+        if a[i] != b[i] { return a[i] < b[i] }
+    }
+    a.len() < b.len()
+}
+
+// ITU-T X.690 §11.6: SET OF elements in DER must appear in ascending canonical octet order.
+priv fn pkix_validate_attributes(data: [u8]) -> () fails { signet.Error } {
+    let attributes = DerReader.new(data)
+    let prev_attr: Option<[u8]> = .None
+    while !attributes.is_empty() {
+        let attr_start = data.len() - attributes.remaining()
+        let attr = attributes.read_sequence()?
+        let attr_end = data.len() - attributes.remaining()
+        let attr_raw = data[attr_start..attr_end]
+        if prev_attr is .Some(prev) && pkix_der_set_lt(attr_raw, prev) {
+            fail signet.Error.InvalidEncoding
+        }
+        prev_attr = .Some(attr_raw)
+        let _ = attr.read_oid()?
+        let vals_raw = attr.read_tlv(0x31u8)?
+        let values = DerReader.new(vals_raw)
+        attr.expect_empty()?
+        if values.is_empty() { fail signet.Error.InvalidEncoding }
+        let prev_val: Option<[u8]> = .None
+        while !values.is_empty() {
+            let val_start = vals_raw.len() - values.remaining()
+            let _ = values.read_any_tlv()?
+            let val_end = vals_raw.len() - values.remaining()
+            let val_raw = vals_raw[val_start..val_end]
+            if prev_val is .Some(pv) && pkix_der_set_lt(val_raw, pv) {
+                fail signet.Error.InvalidEncoding
+            }
+            prev_val = .Some(val_raw)
+        }
+    }
+}
+pub fn pkcs8_parse(der: [u8]) -> Pkcs8Info from { der } fails { signet.Error } {
+    let outer = DerReader.new(der)
+    let seq = outer.read_sequence()?
+    outer.expect_empty()?
+    let version = seq.read_integer_u32()?
+    if version > 1u32 { fail signet.Error.InvalidEncoding }
+    let alg = pkix_read_alg(mut seq)?
+    let private_len = seq.read_octet_string()?.len()
+    let private_end = der.len() - seq.remaining()
+    let public_key: Option<[u8]> = .None
+    if seq.peek_tag() is .Some(0xa0u8) { pkix_validate_attributes(seq.read_tlv(0xa0u8)?)? }
+    if seq.peek_tag() is .Some(0x81u8) {
+        let bits = seq.read_tlv(0x81u8)?
+        if bits.len() == 0u64 || bits[0u64] != 0u8 || version != 1u32 { fail signet.Error.InvalidEncoding }
+        let bits_len = bits.len() - 1u64
+        let end = der.len() - seq.remaining()
+        public_key = .Some(der[end - bits_len..end])
+    }
+    if version == 1u32 && public_key is .None { fail signet.Error.InvalidEncoding }
+    seq.expect_empty()?
+    Pkcs8Info { version: version, alg: alg, private_key: der[private_end - private_len..private_end], public_key: public_key }
+}
+priv fn pkix_encode_private(alg: KeyAlgorithm, private_key: [u8]) -> Vec<u8> {
+    let seq = DerBuf.with_capacity(private_key.len() + 48u64)
+    seq.write_integer_u32(0u32)
+    pkix_write_alg(mut seq, alg)
+    seq.write_octet_string(private_key)
+    let body = seq.into_bytes()
+    let out = DerBuf.with_capacity(body.len() + 10u64)
+    out.write_sequence(body)
+    body.zeroize()
+    out.into_bytes()
+}
+pub fn pkcs8_encode_alloc(alg: KeyAlgorithm, private_key: [u8]) -> Vec<u8> fails { signet.Error } {
+    if private_key.len() > std.u64.MAX - 64u64 { fail signet.Error.LimitExceeded }
+    pkix_encode_private(alg, private_key)
+}
+priv fn pkix_parse_seed(der: [u8], alg: KeyAlgorithm) -> [u8; 32] fails { signet.Error } {
+    let info = pkcs8_parse(der)?
+    if info.alg != alg { fail signet.Error.InvalidEncoding }
+    let inner = DerReader.new(info.private_key)
+    let key = inner.read_octet_string()?
+    inner.expect_empty()?
+    if key.len() != 32u64 { fail signet.Error.InvalidEncoding }
+    let result = [0u8; 32]
+    for i in 0..32u64 { result[i] = key[i] }
+    result
+}
+priv fn pkix_encode_seed(alg: KeyAlgorithm, key: [u8; 32]) -> Vec<u8> {
+    let inner = DerBuf.with_capacity(34u64)
+    inner.write_octet_string(key)
+    let bytes = inner.into_bytes()
+    let out = pkix_encode_private(alg, bytes)
+    bytes.zeroize()
+    out
+}
+pub fn pkcs8_parse_ed25519_seed(der: [u8]) -> [u8; 32] fails { signet.Error } { pkix_parse_seed(der, .Ed25519)? }
+pub fn pkcs8_encode_ed25519_seed(seed: [u8; 32]) -> Vec<u8> { pkix_encode_seed(.Ed25519, seed) }
+pub fn pkcs8_parse_x25519_key(der: [u8]) -> [u8; 32] fails { signet.Error } { pkix_parse_seed(der, .X25519)? }
+pub fn pkcs8_encode_x25519_key(key: [u8; 32]) -> Vec<u8> { pkix_encode_seed(.X25519, key) }
+
+@derive(Copy)
+pub struct Sec1EcPrivateKey { pub scalar: [u8], pub curve: Option<KeyAlgorithm>, pub public_key: Option<[u8]> }
+pub fn sec1_parse_ec_private(der: [u8], expected_scalar_len: u64) -> Sec1EcPrivateKey from { der } fails { signet.Error } {
+    let outer = DerReader.new(der)
+    let seq = outer.read_sequence()?
+    outer.expect_empty()?
+    if seq.read_integer_u32()? != 1u32 { fail signet.Error.InvalidEncoding }
+    let scalar_len = seq.read_octet_string()?.len()
+    let scalar_end = der.len() - seq.remaining()
+    if scalar_len != expected_scalar_len { fail signet.Error.InvalidEncoding }
+    let curve: Option<KeyAlgorithm> = .None
+    let public_key: Option<[u8]> = .None
+    if seq.peek_tag() is .Some(0xa0u8) {
+        let params = DerReader.new(seq.read_tlv(0xa0u8)?)
+        curve = .Some(pkix_curve(params.read_oid()?)?)
+        params.expect_empty()?
+    }
+    if seq.peek_tag() is .Some(0xa1u8) {
+        let bits = DerReader.new(seq.read_tlv(0xa1u8)?)
+        let key_len = bits.read_bit_string_bytes()?.len()
+        bits.expect_empty()?
+        let end = der.len() - seq.remaining()
+        public_key = .Some(der[end - key_len..end])
+    }
+    seq.expect_empty()?
+    Sec1EcPrivateKey { scalar: der[scalar_end - scalar_len..scalar_end], curve: curve, public_key: public_key }
+}
+pub fn sec1_encode_ec_private(scalar: [u8], curve: Option<KeyAlgorithm>, public_key: Option<[u8]>) -> Vec<u8> {
+    let pub_cap = if public_key is .Some(k) { k.len() + 16u64 } else { 0u64 }
+    let seq = DerBuf.with_capacity(scalar.len() + 32u64 + pub_cap)
+    seq.write_integer_u32(1u32)
+    seq.write_octet_string(scalar)
+    if curve is .Some(alg) {
+        let inner = DerBuf.with_capacity(16u64)
+        inner.write_oid(pkix_curve_oid(alg))
+        let body = inner.into_bytes()
+        seq.write_tlv(0xa0u8, body)
+    }
+    if public_key is .Some(key) {
+        let inner = DerBuf.with_capacity(key.len() + 8u64)
+        inner.write_bit_string_bytes(key)
+        let body = inner.into_bytes()
+        seq.write_tlv(0xa1u8, body)
+        body.zeroize()
+    }
+    let body = seq.into_bytes()
+    let out = DerBuf.with_capacity(body.len() + 10u64)
+    out.write_sequence(body)
+    body.zeroize()
+    out.into_bytes()
+}
+
+@derive(Copy)
+pub struct RsaPublicKeyDer { pub n: [u8], pub e: [u8] }
+pub fn pkcs1_parse_rsa_public(der: [u8]) -> RsaPublicKeyDer from { der } fails { signet.Error } {
+    let outer = DerReader.new(der)
+    let seq = outer.read_sequence()?
+    outer.expect_empty()?
+    let n_len = seq.read_uint_bytes()?.len()
+    let n_end = der.len() - seq.remaining()
+    let e_len = seq.read_uint_bytes()?.len()
+    let e_end = der.len() - seq.remaining()
+    seq.expect_empty()?
+    RsaPublicKeyDer { n: der[n_end - n_len..n_end], e: der[e_end - e_len..e_end] }
+}
+pub fn pkcs1_encode_rsa_public(n: [u8], e: [u8]) -> Vec<u8> {
+    let seq = DerBuf.new()
+    seq.write_uint_bytes(n)
+    seq.write_uint_bytes(e)
+    let body = seq.into_bytes()
+    let out = DerBuf.new()
+    out.write_sequence(body)
+    out.into_bytes()
+}
+pub struct RsaPrivateKeyDer { pub n: [u8], pub e: [u8], pub d: [u8], pub p: [u8], pub q: [u8], pub dp: [u8], pub dq: [u8], pub qinv: [u8] }
+pub fn pkcs1_parse_rsa_private(der: [u8]) -> RsaPrivateKeyDer from { der } fails { signet.Error } {
+    let outer = DerReader.new(der)
+    let seq = outer.read_sequence()?
+    outer.expect_empty()?
+    if seq.read_integer_u32()? != 0u32 { fail signet.Error.InvalidEncoding }
+    let nl = seq.read_uint_bytes()?.len()
+    let ne = der.len() - seq.remaining()
+    let el = seq.read_uint_bytes()?.len()
+    let ee = der.len() - seq.remaining()
+    let dl = seq.read_uint_bytes()?.len()
+    let de = der.len() - seq.remaining()
+    let pl = seq.read_uint_bytes()?.len()
+    let pe = der.len() - seq.remaining()
+    let ql = seq.read_uint_bytes()?.len()
+    let qe = der.len() - seq.remaining()
+    let dpl = seq.read_uint_bytes()?.len()
+    let dpe = der.len() - seq.remaining()
+    let dql = seq.read_uint_bytes()?.len()
+    let dqe = der.len() - seq.remaining()
+    let ql2 = seq.read_uint_bytes()?.len()
+    let qe2 = der.len() - seq.remaining()
+    seq.expect_empty()?
+    RsaPrivateKeyDer { n: der[ne - nl..ne], e: der[ee - el..ee], d: der[de - dl..de], p: der[pe - pl..pe], q: der[qe - ql..qe], dp: der[dpe - dpl..dpe], dq: der[dqe - dql..dqe], qinv: der[qe2 - ql2..qe2] }
+}
+
+pub fn ecdsa_sig_from_der(der: [u8], coord_len: u64, mut fixed_rs_out: [u8]) -> () fails { signet.Error } {
+    if coord_len > std.u64.MAX / 2u64 || fixed_rs_out.len() < coord_len * 2u64 { fail signet.Error.InvalidLength }
+    let outer = DerReader.new(der)
+    let seq = outer.read_sequence()?
+    outer.expect_empty()?
+    let rl = seq.read_uint_bytes()?.len()
+    let re = der.len() - seq.remaining()
+    let sl = seq.read_uint_bytes()?.len()
+    let se = der.len() - seq.remaining()
+    seq.expect_empty()?
+    let r = der[re - rl..re]
+    let s = der[se - sl..se]
+    if r.len() > coord_len || s.len() > coord_len || signet.ct.is_zero_bytes(r) || signet.ct.is_zero_bytes(s) { fail signet.Error.InvalidEncoding }
+    for i in 0..coord_len * 2u64 { fixed_rs_out[i] = 0u8 }
+    for i in 0..r.len() { fixed_rs_out[coord_len - r.len() + i] = r[i] }
+    for i in 0..s.len() { fixed_rs_out[coord_len * 2u64 - s.len() + i] = s[i] }
+}
+pub fn ecdsa_sig_to_der(fixed_rs: [u8], coord_len: u64, mut der_out: [u8]) -> u64 fails { signet.Error } {
+    if coord_len > std.u64.MAX / 2u64 || fixed_rs.len() != coord_len * 2u64 { fail signet.Error.InvalidLength }
+    let r = fixed_rs[0u64..coord_len]
+    let s = fixed_rs[coord_len..fixed_rs.len()]
+    if signet.ct.is_zero_bytes(r) || signet.ct.is_zero_bytes(s) { fail signet.Error.InvalidEncoding }
+    let seq = DerBuf.new()
+    seq.write_uint_bytes(r)
+    seq.write_uint_bytes(s)
+    let body = seq.into_bytes()
+    let out = DerBuf.new()
+    out.write_sequence(body)
+    let bytes = out.into_bytes()
+    if der_out.len() < bytes.len() { fail signet.Error.BufferTooSmall { required: bytes.len() } }
+    for i in 0..bytes.len() { der_out[i] = bytes[i] }
+    bytes.len()
+}

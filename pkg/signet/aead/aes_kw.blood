@@ -1,0 +1,188 @@
+namespace signet.aead
+
+priv const KW_IV: u64 = 0xa6a6a6a6a6a6a6a6u64
+priv const KWP_IV: u64 = 0xa65959a600000000u64
+
+priv fn kw_copy(src: [u8], mut dst: [u8], at: u64) {
+    for i in 0..src.len() { dst[at + i] = src[i] }
+}
+
+priv fn kw_wrap<T: signet.cipher.AesBlock>(c: T, key_in: [u8], mut out: [u8], padded: bool) -> u64 fails { signet.Error } {
+    let len = key_in.len()
+    if padded {
+        if len == 0u64 { fail signet.Error.InvalidLength }
+        if len > 0xffffffffu64 { fail signet.Error.LimitExceeded }
+    } else {
+        if len < 16u64 || (len & 7u64) != 0u64 { fail signet.Error.InvalidLength }
+        if len > std.u64.MAX - 8u64 { fail signet.Error.LimitExceeded }
+    }
+    let n = if padded { (len + 7u64) >> 3 } else { len >> 3 }
+    let size = n * 8u64 + 8u64
+    if out.len() < size { fail signet.Error.BufferTooSmall { required: size } }
+    let a = if padded { KWP_IV | len } else { KW_IV }
+    let block = [0u8; 16]
+    if n == 1u64 {
+        std.bytes.store_u64_be_slice(mut block, 0u64, a)
+        kw_copy(key_in, mut block, 8u64)
+        let encrypted = signet.cipher.AesBlock.encrypt_block(c, block)
+        signet.wipe(mut block)
+        kw_copy(encrypted, mut out, 0u64)
+        return size
+    }
+    kw_copy(key_in, mut out, 8u64)
+    for i in (len + 8u64)..size { out[i] = 0u8 }
+    for j in 0..6 {
+        for i in 1..(n + 1u64) {
+            let at = i * 8u64
+            std.bytes.store_u64_be_slice(mut block, 0u64, a)
+            std.bytes.store_u64_be_slice(mut block, 8u64, std.bytes.load_u64_be(out, at))
+            let encrypted = signet.cipher.AesBlock.encrypt_block(c, block)
+            a = std.bytes.load_u64_be(encrypted, 0u64) ^ (n * j + i)
+            std.bytes.store_u64_be_slice(mut out, at, std.bytes.load_u64_be(encrypted, 8u64))
+            signet.wipe(mut encrypted)
+        }
+    }
+    signet.wipe(mut block)
+    std.bytes.store_u64_be_slice(mut out, 0u64, a)
+    size
+}
+
+// Keep R[n] separate so KWP callers need room for the original key, not its padding.
+priv fn kw_inverse<T: signet.cipher.AesBlock>(c: T, wrapped: [u8], mut out: [u8], mut last: [u8; 8]) -> u64 {
+    let n = (wrapped.len() >> 3) - 1u64
+    let block = [0u8; 16]
+    if n == 1u64 {
+        for i in 0..16 { block[i] = wrapped[i] }
+        let decrypted = signet.cipher.AesBlock.decrypt_block(c, block)
+        let a = std.bytes.load_u64_be(decrypted, 0u64)
+        for i in 0..8 { last[i] = decrypted[8u64 + i] }
+        signet.wipe(mut decrypted)
+        signet.wipe(mut block)
+        return a
+    }
+    let a = std.bytes.load_u64_be(wrapped, 0u64)
+    let tail = n * 8u64
+    for i in 8..tail { out[i - 8u64] = wrapped[i] }
+    for i in 0..8 { last[i] = wrapped[tail + i] }
+    let j = 6u64
+    while j > 0u64 {
+        j -= 1u64
+        let i = n
+        while i > 0u64 {
+            let at = (i - 1u64) * 8u64
+            let r = if i == n { std.bytes.load_u64_be(last, 0u64) } else { std.bytes.load_u64_be(out, at) }
+            std.bytes.store_u64_be_slice(mut block, 0u64, a ^ (n * j + i))
+            std.bytes.store_u64_be_slice(mut block, 8u64, r)
+            let decrypted = signet.cipher.AesBlock.decrypt_block(c, block)
+            a = std.bytes.load_u64_be(decrypted, 0u64)
+            let next = std.bytes.load_u64_be(decrypted, 8u64)
+            if i == n {
+                std.bytes.store_u64_be_slice(mut last, 0u64, next)
+            } else {
+                std.bytes.store_u64_be_slice(mut out, at, next)
+            }
+            signet.wipe(mut decrypted)
+            i -= 1u64
+        }
+    }
+    signet.wipe(mut block)
+    a
+}
+
+priv fn kw_unwrap<T: signet.cipher.AesBlock>(c: T, wrapped: [u8], mut out: [u8], padded: bool) -> u64 fails { signet.Error } {
+    let size = wrapped.len()
+    let min_size = if padded { 16u64 } else { 24u64 }
+    if size < min_size || (size & 7u64) != 0u64 { fail signet.Error.InvalidLength }
+    let data_size = size - 8u64
+    let start = data_size - 8u64
+    if padded && data_size > (1u64 << 32) { fail signet.Error.LimitExceeded }
+    let required = if padded { start + 1u64 } else { data_size }
+    if out.len() < required { fail signet.Error.BufferTooSmall { required } }
+    let last = [0u8; 8]
+    let a = kw_inverse(c, wrapped, mut out, mut last)
+    let len = data_size
+    let valid = 0u64
+    if padded {
+        len = a & 0xffffffffu64
+        let range = signet.ct.lt_u64(start, len) & signet.ct.le_u64(len, data_size)
+        let prefix = signet.ct.eq_u64(a >> 32, KWP_IV >> 32)
+        let nonzero = 0u64
+        for i in 0..8 {
+            let is_pad = signet.ct.ge_u64(start + i, len)
+            nonzero |= last[i].to_u64() & signet.ct.mask_u64(is_pad)
+        }
+        valid = prefix & range & signet.ct.is_zero_u64(nonzero)
+    } else {
+        valid = signet.ct.eq_u64(a, KW_IV)
+    }
+    if valid != 1u64 {
+        signet.wipe(mut last)
+        signet.wipe(mut out)
+        fail signet.Error.AuthFailed
+    }
+    // Only the authenticated MLI controls the output capacity check and copy size.
+    if out.len() < len {
+        signet.wipe(mut last)
+        signet.wipe(mut out)
+        fail signet.Error.BufferTooSmall { required: len }
+    }
+    kw_copy(last[0..(len - start)], mut out, start)
+    signet.wipe(mut last)
+    len
+}
+
+pub fn aes128_kw_wrap(kek: [u8; 16], key_in: [u8], mut out: [u8]) -> u64 fails { signet.Error } {
+    let c = signet.cipher.Aes128.new(kek)
+    let result = try kw_wrap(c, key_in, mut out, false)
+    c.wipe()
+    match result { .Ok(n) => n, .Err(err) => fail err }
+}
+
+pub fn aes128_kw_unwrap(kek: [u8; 16], wrapped: [u8], mut out: [u8]) -> u64 fails { signet.Error } {
+    let c = signet.cipher.Aes128.new(kek)
+    let result = try kw_unwrap(c, wrapped, mut out, false)
+    c.wipe()
+    match result { .Ok(n) => n, .Err(err) => fail err }
+}
+
+pub fn aes128_kwp_wrap(kek: [u8; 16], key_in: [u8], mut out: [u8]) -> u64 fails { signet.Error } {
+    let c = signet.cipher.Aes128.new(kek)
+    let result = try kw_wrap(c, key_in, mut out, true)
+    c.wipe()
+    match result { .Ok(n) => n, .Err(err) => fail err }
+}
+
+pub fn aes128_kwp_unwrap(kek: [u8; 16], wrapped: [u8], mut out: [u8]) -> u64 fails { signet.Error } {
+    let c = signet.cipher.Aes128.new(kek)
+    let result = try kw_unwrap(c, wrapped, mut out, true)
+    c.wipe()
+    match result { .Ok(n) => n, .Err(err) => fail err }
+}
+
+pub fn aes256_kw_wrap(kek: [u8; 32], key_in: [u8], mut out: [u8]) -> u64 fails { signet.Error } {
+    let c = signet.cipher.Aes256.new(kek)
+    let result = try kw_wrap(c, key_in, mut out, false)
+    c.wipe()
+    match result { .Ok(n) => n, .Err(err) => fail err }
+}
+
+pub fn aes256_kw_unwrap(kek: [u8; 32], wrapped: [u8], mut out: [u8]) -> u64 fails { signet.Error } {
+    let c = signet.cipher.Aes256.new(kek)
+    let result = try kw_unwrap(c, wrapped, mut out, false)
+    c.wipe()
+    match result { .Ok(n) => n, .Err(err) => fail err }
+}
+
+pub fn aes256_kwp_wrap(kek: [u8; 32], key_in: [u8], mut out: [u8]) -> u64 fails { signet.Error } {
+    let c = signet.cipher.Aes256.new(kek)
+    let result = try kw_wrap(c, key_in, mut out, true)
+    c.wipe()
+    match result { .Ok(n) => n, .Err(err) => fail err }
+}
+
+pub fn aes256_kwp_unwrap(kek: [u8; 32], wrapped: [u8], mut out: [u8]) -> u64 fails { signet.Error } {
+    let c = signet.cipher.Aes256.new(kek)
+    let result = try kw_unwrap(c, wrapped, mut out, true)
+    c.wipe()
+    match result { .Ok(n) => n, .Err(err) => fail err }
+}

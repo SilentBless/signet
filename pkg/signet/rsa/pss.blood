@@ -1,0 +1,135 @@
+namespace signet.rsa
+
+/// XOR MGF1 output into the target without allocating a mask or concatenating the seed and counter.
+pub fn mgf1_xor(hash: signet.hash.Algorithm, seed: [u8], mut mask_target: [u8]) -> () fails { signet.Error } {
+    let hlen = hash.output_len()
+    if mask_target.len() > (hlen << 32) { fail signet.Error.LimitExceeded }
+    let block = [0u8; 64]
+    let counter = [0u8; 4]
+    defer signet.wipe(mut block)
+    let i = 0u64
+    let offset = 0u64
+    while offset < mask_target.len() {
+        std.bytes.store_u32_be_slice(mut counter, 0u64, i.to_u32())
+        signet.hash.digest_pair_into(hash, seed, counter, mut block)?
+        let count = std.num.min(hlen, mask_target.len() - offset)
+        for j in 0..count { mask_target[offset + j] ^= block[j] }
+        offset += count
+        i += 1u64
+    }
+}
+
+priv fn rsa_pss_top_mask(bits: u64, em_len: u64) -> u8 {
+    0xffu8 >> ((em_len << 3) - bits).to_u8()
+}
+
+/// The caller supplies the salt. For randomized PSS, use fresh salt from a secure random source.
+pub fn rsa_pss_sign(key: PrivateKey, hash: signet.hash.Algorithm, msg: [u8], salt: [u8], mut sig_out: [u8]) -> u64 fails { signet.Error } {
+    let size = key.pk.modulus_len()
+    let bits = key.pk.bits - 1u64
+    let em_len = (bits + 7u64) >> 3
+    let hlen = hash.output_len()
+    if sig_out.len() < size { fail signet.Error.BufferTooSmall { required: size } }
+    errdefer signet.wipe(mut sig_out)
+    if salt.len() > em_len - hlen - 2u64 { fail signet.Error.InvalidLength }
+    let db_len = em_len - hlen - 1u64
+    let start = size - em_len
+    let digest_at = start + db_len
+    let em = [0u8; 512]
+    let mhash = [0u8; 64]
+    let pad = [0u8; 8]
+    defer signet.wipe(mut em)
+    defer signet.wipe(mut mhash)
+    signet.hash.digest_into(hash, msg, mut mhash)?
+    signet.hash.digest_triple_into(hash, pad, mhash[0..hlen], salt, mut em[digest_at..size - 1u64])?
+    let sep = digest_at - salt.len() - 1u64
+    em[sep] = 1u8
+    for i in 0..salt.len() { em[sep + 1u64 + i] = salt[i] }
+    // Use the existing digest buffer to keep MGF1's seed and target borrows disjoint.
+    for i in 0..hlen { mhash[i] = em[digest_at + i] }
+    mgf1_xor(hash, mhash[0..hlen], mut em[start..digest_at])?
+    em[start] &= rsa_pss_top_mask(bits, em_len)
+    em[size - 1u64] = 0xbcu8
+    rsa_dp(key, em[0..size], mut sig_out)?
+}
+
+/// Verify PSS with the message hash as the MGF1 hash, accepting any valid salt length.
+pub fn rsa_pss_verify(key: PublicKey, hash: signet.hash.Algorithm, msg: [u8], sig: [u8]) -> () fails { signet.Error } {
+    rsa_pss_verify_salt_len(key, hash, msg, sig, .None)?
+}
+
+/// Pass `.Some(length)` to require an exact salt length.
+pub fn rsa_pss_verify_salt_len(key: PublicKey, hash: signet.hash.Algorithm, msg: [u8], sig: [u8], expected_salt_len: Option<u64>) -> () fails { signet.Error } {
+    let size = key.modulus_len()
+    if sig.len() != size { fail signet.Error.AuthFailed }
+    let bits = key.bits - 1u64
+    let em_len = (bits + 7u64) >> 3
+    let start = size - em_len
+    let hlen = hash.output_len()
+    let h_at = size - hlen - 1u64
+    let em = [0u8; 512]
+    let h = [0u8; 64]
+    let digest = [0u8; 64]
+    let mhash = [0u8; 64]
+    let pad = [0u8; 8]
+    defer signet.wipe(mut em)
+    defer signet.wipe(mut h)
+    defer signet.wipe(mut digest)
+    defer signet.wipe(mut mhash)
+    if (try rsa_ep(key, sig, mut em)) is .Err(_) { fail signet.Error.AuthFailed }
+    let mask = rsa_pss_top_mask(bits, em_len)
+    if em[size - 1u64] != 0xbcu8 || (em[start] & ~mask) != 0u8 || !signet.ct.is_zero_bytes(em[0..start]) {
+        fail signet.Error.AuthFailed
+    }
+    for i in 0..hlen { h[i] = em[h_at + i] }
+    mgf1_xor(hash, h[0..hlen], mut em[start..h_at])?
+    em[start] &= mask
+    // The verified signature and its encoding are public.
+    let sep = start
+    while sep < h_at && em[sep] == 0u8 { sep += 1u64 }
+    if sep == h_at || em[sep] != 1u8 { fail signet.Error.AuthFailed }
+    let salt_len = h_at - sep - 1u64
+    if expected_salt_len is .Some(want) {
+        if want != salt_len { fail signet.Error.AuthFailed }
+    }
+    signet.hash.digest_into(hash, msg, mut mhash)?
+    signet.hash.digest_triple_into(hash, pad, mhash[0..hlen], em[sep + 1u64..h_at], mut digest)?
+    if !signet.ct.eq(h[0..hlen], digest[0..hlen]) { fail signet.Error.AuthFailed }
+}
+
+priv fn rsa_pss_digest_oid(hash: signet.hash.Algorithm) -> u8 fails { signet.Error } {
+    match hash {
+        .Sha224 => 4u8
+        .Sha256 => 1u8
+        .Sha384 => 2u8
+        .Sha512 => 3u8
+        .Sha512_256 => 6u8
+        .Sha3_256 => 8u8
+        .Sha3_384 => 9u8
+        .Sha3_512 => 10u8
+        _ => { fail signet.Error.InvalidEncoding }
+    }
+}
+
+/// Verify the entire EMSA-PKCS1-v1_5 encoding, including every padding byte and exact DER.
+pub fn rsa_pkcs1v15_verify(key: PublicKey, hash: signet.hash.Algorithm, msg: [u8], sig: [u8]) -> () fails { signet.Error } {
+    let size = key.modulus_len()
+    if sig.len() != size { fail signet.Error.AuthFailed }
+    let oid = rsa_pss_digest_oid(hash)?
+    let hlen = hash.output_len()
+    let em = [0u8; 512]
+    let expected = [0u8; 512]
+    defer signet.wipe(mut em)
+    defer signet.wipe(mut expected)
+    if (try rsa_ep(key, sig, mut em)) is .Err(_) { fail signet.Error.AuthFailed }
+    let der: [u8; 19] = [0x30, 0, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0, 0x05, 0, 0x04, 0]
+    der[1] = (der.len() + hlen - 2u64).to_u8()
+    der[14] = oid
+    der[18] = hlen.to_u8()
+    let prefix_at = size - hlen - der.len()
+    expected[1] = 1u8
+    for i in 2u64..prefix_at - 1u64 { expected[i] = 0xffu8 }
+    for i in 0..der.len() { expected[prefix_at + i] = der[i] }
+    signet.hash.digest_into(hash, msg, mut expected[size - hlen..size])?
+    if !signet.ct.eq(em[0..size], expected[0..size]) { fail signet.Error.AuthFailed }
+}

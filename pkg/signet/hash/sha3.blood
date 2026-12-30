@@ -1,0 +1,316 @@
+namespace signet.hash
+
+priv const keccak_rc: [(u64, u64); 12] = [
+    (0x1u64, 0x8082u64),
+    (0x800000000000808au64, 0x8000000080008000u64),
+    (0x808bu64, 0x80000001u64),
+    (0x8000000080008081u64, 0x8000000000008009u64),
+    (0x8au64, 0x88u64),
+    (0x80008009u64, 0x8000000au64),
+    (0x8000808bu64, 0x800000000000008bu64),
+    (0x8000000000008089u64, 0x8000000000008003u64),
+    (0x8000000000008002u64, 0x8000000000000080u64),
+    (0x800au64, 0x800000008000000au64),
+    (0x8000000080008081u64, 0x8000000000008080u64),
+    (0x80000001u64, 0x8000000080008008u64)
+]
+
+@inline(always)
+@overflow(wrap)
+priv fn keccak_round(
+    mut a00: u64, mut a10: u64, mut a20: u64, mut a30: u64, mut a40: u64,
+    mut a01: u64, mut a11: u64, mut a21: u64, mut a31: u64, mut a41: u64,
+    mut a02: u64, mut a12: u64, mut a22: u64, mut a32: u64, mut a42: u64,
+    mut a03: u64, mut a13: u64, mut a23: u64, mut a33: u64, mut a43: u64,
+    mut a04: u64, mut a14: u64, mut a24: u64, mut a34: u64, mut a44: u64, constant: u64
+) {
+    let c0 = a00 ^ a01 ^ a02 ^ a03 ^ a04
+    let c1 = a10 ^ a11 ^ a12 ^ a13 ^ a14
+    let c2 = a20 ^ a21 ^ a22 ^ a23 ^ a24
+    let c3 = a30 ^ a31 ^ a32 ^ a33 ^ a34
+    let c4 = a40 ^ a41 ^ a42 ^ a43 ^ a44
+    let d0 = c4 ^ c1.rotate_left(1u64)
+    let d1 = c0 ^ c2.rotate_left(1u64)
+    let d2 = c1 ^ c3.rotate_left(1u64)
+    let d3 = c2 ^ c4.rotate_left(1u64)
+    let d4 = c3 ^ c0.rotate_left(1u64)
+    let b00 = (a00 ^ d0)
+    let b02 = (a10 ^ d1).rotate_left(1u64)
+    let b04 = (a20 ^ d2).rotate_left(62u64)
+    let b01 = (a30 ^ d3).rotate_left(28u64)
+    let b03 = (a40 ^ d4).rotate_left(27u64)
+    let b13 = (a01 ^ d0).rotate_left(36u64)
+    let b10 = (a11 ^ d1).rotate_left(44u64)
+    let b12 = (a21 ^ d2).rotate_left(6u64)
+    let b14 = (a31 ^ d3).rotate_left(55u64)
+    let b11 = (a41 ^ d4).rotate_left(20u64)
+    let b21 = (a02 ^ d0).rotate_left(3u64)
+    let b23 = (a12 ^ d1).rotate_left(10u64)
+    let b20 = (a22 ^ d2).rotate_left(43u64)
+    let b22 = (a32 ^ d3).rotate_left(25u64)
+    let b24 = (a42 ^ d4).rotate_left(39u64)
+    let b34 = (a03 ^ d0).rotate_left(41u64)
+    let b31 = (a13 ^ d1).rotate_left(45u64)
+    let b33 = (a23 ^ d2).rotate_left(15u64)
+    let b30 = (a33 ^ d3).rotate_left(21u64)
+    let b32 = (a43 ^ d4).rotate_left(8u64)
+    let b42 = (a04 ^ d0).rotate_left(18u64)
+    let b44 = (a14 ^ d1).rotate_left(2u64)
+    let b41 = (a24 ^ d2).rotate_left(61u64)
+    let b43 = (a34 ^ d3).rotate_left(56u64)
+    let b40 = (a44 ^ d4).rotate_left(14u64)
+    a00 = b00 ^ (~b10 & b20) ^ constant
+    a10 = b10 ^ (~b20 & b30)
+    a20 = b20 ^ (~b30 & b40)
+    a30 = b30 ^ (~b40 & b00)
+    a40 = b40 ^ (~b00 & b10)
+    a01 = b01 ^ (~b11 & b21)
+    a11 = b11 ^ (~b21 & b31)
+    a21 = b21 ^ (~b31 & b41)
+    a31 = b31 ^ (~b41 & b01)
+    a41 = b41 ^ (~b01 & b11)
+    a02 = b02 ^ (~b12 & b22)
+    a12 = b12 ^ (~b22 & b32)
+    a22 = b22 ^ (~b32 & b42)
+    a32 = b32 ^ (~b42 & b02)
+    a42 = b42 ^ (~b02 & b12)
+    a03 = b03 ^ (~b13 & b23)
+    a13 = b13 ^ (~b23 & b33)
+    a23 = b23 ^ (~b33 & b43)
+    a33 = b33 ^ (~b43 & b03)
+    a43 = b43 ^ (~b03 & b13)
+    a04 = b04 ^ (~b14 & b24)
+    a14 = b14 ^ (~b24 & b34)
+    a24 = b24 ^ (~b34 & b44)
+    a34 = b34 ^ (~b44 & b04)
+    a44 = b44 ^ (~b04 & b14)
+}
+
+@overflow(wrap)
+pub fn keccak_f1600(mut st: [u64; 25]) {
+    let a00 = st[0]
+    let a10 = st[1]
+    let a20 = st[2]
+    let a30 = st[3]
+    let a40 = st[4]
+    let a01 = st[5]
+    let a11 = st[6]
+    let a21 = st[7]
+    let a31 = st[8]
+    let a41 = st[9]
+    let a02 = st[10]
+    let a12 = st[11]
+    let a22 = st[12]
+    let a32 = st[13]
+    let a42 = st[14]
+    let a03 = st[15]
+    let a13 = st[16]
+    let a23 = st[17]
+    let a33 = st[18]
+    let a43 = st[19]
+    let a04 = st[20]
+    let a14 = st[21]
+    let a24 = st[22]
+    let a34 = st[23]
+    let a44 = st[24]
+    for group in keccak_rc {
+        keccak_round(
+            mut a00, mut a10, mut a20, mut a30, mut a40,
+            mut a01, mut a11, mut a21, mut a31, mut a41,
+            mut a02, mut a12, mut a22, mut a32, mut a42,
+            mut a03, mut a13, mut a23, mut a33, mut a43,
+            mut a04, mut a14, mut a24, mut a34, mut a44, group.0
+        )
+        keccak_round(
+            mut a00, mut a10, mut a20, mut a30, mut a40,
+            mut a01, mut a11, mut a21, mut a31, mut a41,
+            mut a02, mut a12, mut a22, mut a32, mut a42,
+            mut a03, mut a13, mut a23, mut a33, mut a43,
+            mut a04, mut a14, mut a24, mut a34, mut a44, group.1
+        )
+    }
+    st[0] = a00
+    st[1] = a10
+    st[2] = a20
+    st[3] = a30
+    st[4] = a40
+    st[5] = a01
+    st[6] = a11
+    st[7] = a21
+    st[8] = a31
+    st[9] = a41
+    st[10] = a02
+    st[11] = a12
+    st[12] = a22
+    st[13] = a32
+    st[14] = a42
+    st[15] = a03
+    st[16] = a13
+    st[17] = a23
+    st[18] = a33
+    st[19] = a43
+    st[20] = a04
+    st[21] = a14
+    st[22] = a24
+    st[23] = a34
+    st[24] = a44
+}
+
+pub struct KeccakSponge {
+    priv state: [u64; 25],
+    priv rate: u64,
+    priv pos: u64,
+    priv suffix: u8,
+    priv squeezing: bool
+}
+
+priv fn KeccakSponge.new(rate: u64, suffix: u8) -> KeccakSponge {
+    KeccakSponge { state: [0u64; 25], rate, pos: 0u64, suffix, squeezing: false }
+}
+
+pub fn KeccakSponge.new128(suffix: u8) -> KeccakSponge { KeccakSponge.new(168u64, suffix) }
+pub fn KeccakSponge.new256(suffix: u8) -> KeccakSponge { KeccakSponge.new(136u64, suffix) }
+
+pub fn KeccakSponge.update(mut s: KeccakSponge, data: [u8]) {
+    if s.squeezing { return }
+    let i = 0u64
+    while i < data.len() {
+        if s.pos == 0 && data.len() - i >= s.rate {
+            for lane in 0..(s.rate >> 3) { s.state[lane] = s.state[lane] ^ std.bytes.load_u64_le(data, i + lane * 8) }
+            keccak_f1600(mut s.state)
+            i = i + s.rate
+        } else {
+            s.state[s.pos >> 3] = s.state[s.pos >> 3] ^ (data[i].to_u64() << ((s.pos & 7) * 8))
+            s.pos = s.pos + 1
+            i = i + 1
+            if s.pos == s.rate { keccak_f1600(mut s.state); s.pos = 0 }
+        }
+    }
+}
+
+pub fn KeccakSponge.squeeze(mut s: KeccakSponge, mut out: [u8]) {
+    if !s.squeezing {
+        s.state[s.pos >> 3] = s.state[s.pos >> 3] ^ (s.suffix.to_u64() << ((s.pos & 7) * 8))
+        if (s.suffix & 0x80u8) != 0u8 && s.pos == s.rate - 1u64 {
+            keccak_f1600(mut s.state)
+        }
+        s.state[(s.rate - 1) >> 3] = s.state[(s.rate - 1) >> 3] ^ (0x80u64 << (((s.rate - 1) & 7) * 8))
+        keccak_f1600(mut s.state)
+        s.pos = 0
+        s.squeezing = true
+    }
+    let i = 0u64
+    while i < out.len() {
+        if s.pos == s.rate { keccak_f1600(mut s.state); s.pos = 0 }
+        if (s.pos & 7) == 0 && out.len() - i >= 8 {
+            std.bytes.store_u64_le_slice(mut out, i, s.state[s.pos >> 3])
+            s.pos += 8
+            i += 8
+            continue
+        }
+        out[i] = (s.state[s.pos >> 3] >> ((s.pos & 7) * 8)).to_u8()
+        s.pos = s.pos + 1
+        i += 1
+    }
+}
+
+pub fn KeccakSponge.wipe(mut s: KeccakSponge) {
+    signet.wipe_u64(mut s.state)
+    s.pos = 0
+    s.squeezing = false
+}
+
+pub struct Sha3_224 { priv sponge: KeccakSponge }
+pub fn Sha3_224.new() -> Sha3_224 { Sha3_224 { sponge: KeccakSponge.new(144u64, 6u8) } }
+pub fn Sha3_224.update(mut h: Sha3_224, data: [u8]) { h.sponge.update(data) }
+pub fn Sha3_224.finalize(h: Sha3_224) -> [u8; 28] {
+    let out: [u8; 28] = [0u8; 28]
+    let sponge = h.sponge.clone()
+    sponge.squeeze(mut out)
+    sponge.wipe()
+    out
+}
+pub fn Sha3_224.finalize_into(h: Sha3_224, mut out: [u8]) -> () fails { signet.Error } {
+    if out.len() < 28 { fail signet.Error.BufferTooSmall { required: 28 } }
+    let digest = h.finalize()
+    for i in 0..28 { out[i] = digest[i] }
+}
+pub fn Sha3_224.wipe(mut h: Sha3_224) { h.sponge.wipe() }
+pub fn Sha3_224.reset(mut h: Sha3_224) { h.wipe(); h = Sha3_224.new() }
+pub fn sha3_224(data: [u8]) -> [u8; 28] { let h = Sha3_224.new(); h.update(data); h.finalize() }
+
+pub struct Sha3_256 { priv sponge: KeccakSponge }
+pub fn Sha3_256.new() -> Sha3_256 { Sha3_256 { sponge: KeccakSponge.new(136u64, 6u8) } }
+pub fn Sha3_256.update(mut h: Sha3_256, data: [u8]) { h.sponge.update(data) }
+pub fn Sha3_256.finalize(h: Sha3_256) -> [u8; 32] {
+    let out: [u8; 32] = [0u8; 32]
+    let sponge = h.sponge.clone()
+    sponge.squeeze(mut out)
+    sponge.wipe()
+    out
+}
+pub fn Sha3_256.finalize_into(h: Sha3_256, mut out: [u8]) -> () fails { signet.Error } {
+    if out.len() < 32 { fail signet.Error.BufferTooSmall { required: 32 } }
+    let digest = h.finalize()
+    for i in 0..32 { out[i] = digest[i] }
+}
+pub fn Sha3_256.wipe(mut h: Sha3_256) { h.sponge.wipe() }
+pub fn Sha3_256.reset(mut h: Sha3_256) { h.wipe(); h = Sha3_256.new() }
+pub fn sha3_256(data: [u8]) -> [u8; 32] { let h = Sha3_256.new(); h.update(data); h.finalize() }
+
+pub struct Sha3_384 { priv sponge: KeccakSponge }
+pub fn Sha3_384.new() -> Sha3_384 { Sha3_384 { sponge: KeccakSponge.new(104u64, 6u8) } }
+pub fn Sha3_384.update(mut h: Sha3_384, data: [u8]) { h.sponge.update(data) }
+pub fn Sha3_384.finalize(h: Sha3_384) -> [u8; 48] {
+    let out: [u8; 48] = [0u8; 48]
+    let sponge = h.sponge.clone()
+    sponge.squeeze(mut out)
+    sponge.wipe()
+    out
+}
+pub fn Sha3_384.finalize_into(h: Sha3_384, mut out: [u8]) -> () fails { signet.Error } {
+    if out.len() < 48 { fail signet.Error.BufferTooSmall { required: 48 } }
+    let digest = h.finalize()
+    for i in 0..48 { out[i] = digest[i] }
+}
+pub fn Sha3_384.wipe(mut h: Sha3_384) { h.sponge.wipe() }
+pub fn Sha3_384.reset(mut h: Sha3_384) { h.wipe(); h = Sha3_384.new() }
+pub fn sha3_384(data: [u8]) -> [u8; 48] { let h = Sha3_384.new(); h.update(data); h.finalize() }
+
+pub struct Sha3_512 { priv sponge: KeccakSponge }
+pub fn Sha3_512.new() -> Sha3_512 { Sha3_512 { sponge: KeccakSponge.new(72u64, 6u8) } }
+pub fn Sha3_512.update(mut h: Sha3_512, data: [u8]) { h.sponge.update(data) }
+pub fn Sha3_512.finalize(h: Sha3_512) -> [u8; 64] {
+    let out: [u8; 64] = [0u8; 64]
+    let sponge = h.sponge.clone()
+    sponge.squeeze(mut out)
+    sponge.wipe()
+    out
+}
+pub fn Sha3_512.finalize_into(h: Sha3_512, mut out: [u8]) -> () fails { signet.Error } {
+    if out.len() < 64 { fail signet.Error.BufferTooSmall { required: 64 } }
+    let digest = h.finalize()
+    for i in 0..64 { out[i] = digest[i] }
+}
+pub fn Sha3_512.wipe(mut h: Sha3_512) { h.sponge.wipe() }
+pub fn Sha3_512.reset(mut h: Sha3_512) { h.wipe(); h = Sha3_512.new() }
+pub fn sha3_512(data: [u8]) -> [u8; 64] { let h = Sha3_512.new(); h.update(data); h.finalize() }
+
+pub struct Keccak256 { priv sponge: KeccakSponge }
+pub fn Keccak256.new() -> Keccak256 { Keccak256 { sponge: KeccakSponge.new(136u64, 1u8) } }
+pub fn Keccak256.update(mut h: Keccak256, data: [u8]) { h.sponge.update(data) }
+pub fn Keccak256.finalize(h: Keccak256) -> [u8; 32] {
+    let out: [u8; 32] = [0u8; 32]
+    let sponge = h.sponge.clone()
+    sponge.squeeze(mut out)
+    sponge.wipe()
+    out
+}
+pub fn Keccak256.finalize_into(h: Keccak256, mut out: [u8]) -> () fails { signet.Error } {
+    if out.len() < 32 { fail signet.Error.BufferTooSmall { required: 32 } }
+    let digest = h.finalize()
+    for i in 0..32 { out[i] = digest[i] }
+}
+pub fn Keccak256.wipe(mut h: Keccak256) { h.sponge.wipe() }
+pub fn Keccak256.reset(mut h: Keccak256) { h.wipe(); h = Keccak256.new() }
+pub fn keccak256(data: [u8]) -> [u8; 32] { let h = Keccak256.new(); h.update(data); h.finalize() }

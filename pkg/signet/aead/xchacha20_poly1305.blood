@@ -1,0 +1,45 @@
+namespace signet.aead
+
+pub fn xchacha20_poly1305_seal(key: [u8; 32], nonce: [u8; 24], aad: [u8], plain: [u8], mut ct_out: [u8]) -> signet.Tag16 fails { signet.Error } {
+    let head = [0u8; 16]
+    let subnonce = [0u8; 12]
+    for i in 0..16 { head[i] = nonce[i] }
+    for i in 0..8 { subnonce[4u64 + i] = nonce[16u64 + i] }
+    let subkey = signet.cipher.hchacha20(key, head)
+    let result = try chacha20_poly1305_seal(subkey, subnonce, aad, plain, mut ct_out)
+    signet.wipe(mut subkey)
+    match result { .Ok(value) => value, .Err(err) => fail err }
+}
+
+pub fn xchacha20_poly1305_seal_in_place(key: [u8; 32], nonce: [u8; 24], aad: [u8], mut buf: [u8]) -> signet.Tag16 fails { signet.Error } {
+    let head = [0u8; 16]
+    let subnonce = [0u8; 12]
+    for i in 0..16 { head[i] = nonce[i] }
+    for i in 0..8 { subnonce[4u64 + i] = nonce[16u64 + i] }
+    let subkey = signet.cipher.hchacha20(key, head)
+    let result = try chacha20_poly1305_seal_in_place(subkey, subnonce, aad, mut buf)
+    signet.wipe(mut subkey)
+    match result { .Ok(value) => value, .Err(err) => fail err }
+}
+
+pub fn xchacha20_poly1305_open(key: [u8; 32], nonce: [u8; 24], aad: [u8], ct: [u8], tag: [u8; 16], mut plain_out: [u8]) -> () fails { signet.Error } {
+    let head = [0u8; 16]
+    let subnonce = [0u8; 12]
+    for i in 0..16 { head[i] = nonce[i] }
+    for i in 0..8 { subnonce[4u64 + i] = nonce[16u64 + i] }
+    let subkey = signet.cipher.hchacha20(key, head)
+    let result = try chacha20_poly1305_open(subkey, subnonce, aad, ct, tag, mut plain_out)
+    signet.wipe(mut subkey)
+    match result { .Ok(value) => value, .Err(err) => fail err }
+}
+
+pub fn xchacha20_poly1305_open_in_place(key: [u8; 32], nonce: [u8; 24], aad: [u8], mut buf: [u8], tag: [u8; 16]) -> () fails { signet.Error } {
+    let head = [0u8; 16]
+    let subnonce = [0u8; 12]
+    for i in 0..16 { head[i] = nonce[i] }
+    for i in 0..8 { subnonce[4u64 + i] = nonce[16u64 + i] }
+    let subkey = signet.cipher.hchacha20(key, head)
+    let result = try chacha20_poly1305_open_in_place(subkey, subnonce, aad, mut buf, tag)
+    signet.wipe(mut subkey)
+    match result { .Ok(value) => value, .Err(err) => fail err }
+}

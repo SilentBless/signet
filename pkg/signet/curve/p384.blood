@@ -1,0 +1,494 @@
+namespace signet.curve
+
+// SEC 2 curve parameters. Limbs are little-endian. R = 2^384.
+priv const p384_zero_words: [u64; 6] = [0x0000000000000000u64, 0x0000000000000000u64, 0x0000000000000000u64, 0x0000000000000000u64, 0x0000000000000000u64, 0x0000000000000000u64]
+priv const p384_one: [u64; 6] = [0x0000000000000001u64, 0x0000000000000000u64, 0x0000000000000000u64, 0x0000000000000000u64, 0x0000000000000000u64, 0x0000000000000000u64]
+priv const p384_p: [u64; 6] = [0x00000000ffffffffu64, 0xffffffff00000000u64, 0xfffffffffffffffeu64, 0xffffffffffffffffu64, 0xffffffffffffffffu64, 0xffffffffffffffffu64]
+priv const p384_p_one: [u64; 6] = [0xffffffff00000001u64, 0x00000000ffffffffu64, 0x0000000000000001u64, 0x0000000000000000u64, 0x0000000000000000u64, 0x0000000000000000u64]
+priv const p384_p_r2: [u64; 6] = [0xfffffffe00000001u64, 0x0000000200000000u64, 0xfffffffe00000000u64, 0x0000000200000000u64, 0x0000000000000001u64, 0x0000000000000000u64]
+priv const p384_p_n0: u64 = 0x0000000100000001u64
+priv const p384_p_inv: [u64; 6] = [0x00000000fffffffdu64, 0xffffffff00000000u64, 0xfffffffffffffffeu64, 0xffffffffffffffffu64, 0xffffffffffffffffu64, 0xffffffffffffffffu64]
+priv const p384_p_sqrt: [u64; 6] = [0x0000000040000000u64, 0xbfffffffc0000000u64, 0xffffffffffffffffu64, 0xffffffffffffffffu64, 0xffffffffffffffffu64, 0x3fffffffffffffffu64]
+priv const p384_n: [u64; 6] = [0xecec196accc52973u64, 0x581a0db248b0a77au64, 0xc7634d81f4372ddfu64, 0xffffffffffffffffu64, 0xffffffffffffffffu64, 0xffffffffffffffffu64]
+priv const p384_n_one: [u64; 6] = [0x1313e695333ad68du64, 0xa7e5f24db74f5885u64, 0x389cb27e0bc8d220u64, 0x0000000000000000u64, 0x0000000000000000u64, 0x0000000000000000u64]
+priv const p384_n_r2: [u64; 6] = [0x2d319b2419b409a9u64, 0xff3d81e5df1aa419u64, 0xbc3e483afcb82947u64, 0xd40d49174aab1cc5u64, 0x3fb05b7a28266895u64, 0x0c84ee012b39bf21u64]
+priv const p384_n_n0: u64 = 0x6ed46089e88fdc45u64
+priv const p384_n_inv: [u64; 6] = [0xecec196accc52971u64, 0x581a0db248b0a77au64, 0xc7634d81f4372ddfu64, 0xffffffffffffffffu64, 0xffffffffffffffffu64, 0xffffffffffffffffu64]
+priv const p384_n_half: [u64; 6] = [0x76760cb5666294b9u64, 0xac0d06d9245853bdu64, 0xe3b1a6c0fa1b96efu64, 0xffffffffffffffffu64, 0xffffffffffffffffu64, 0x7fffffffffffffffu64]
+priv const p384_b: [u64; 6] = [0x081188719d412dccu64, 0xf729add87a4c32ecu64, 0x77f2209b1920022eu64, 0xe3374bee94938ae2u64, 0xb62b21f41f022094u64, 0xcd08114b604fbff9u64]
+priv const p384_infinity: [[u64; 6]; 3] = [p384_zero_words, p384_p_one, p384_zero_words]
+priv const p384_generator: [[u64; 6]; 3] = [[0x3dd0756649c0b528u64, 0x20e378e2a0d6ce38u64, 0x879c3afc541b4d6eu64, 0x6454868459a30effu64, 0x812ff723614ede2bu64, 0x4d3aadc2299e1513u64], [0x23043dad4b03a4feu64, 0xa1bfa8bf7bb4a9acu64, 0x8bade7562e83b050u64, 0xc6c3521968f4ffd9u64, 0xdd8002263969a840u64, 0x2b78abc25a15c5e9u64], p384_p_one]
+
+@inline(always)
+priv fn p384_zero(a: [u64; 6]) -> u64 {
+    let bits = 0u64
+    for i in 0..6u64 { bits |= a[i] }
+    signet.ct.is_zero_u64(bits)
+}
+
+@inline(always)
+priv fn p384_sub_words(a: [u64; 6], b: [u64; 6]) -> ([u64; 6], u64) {
+    let out = [0u64; 6]
+    let borrow = 0u64
+    for i in 0..6u64 {
+        let (word, next) = signet.ct.sub_borrow_u64(a[i], b[i], borrow)
+        out[i] = word
+        borrow = next
+    }
+    (out, borrow)
+}
+
+@inline(always)
+priv fn p384_lt(a: [u64; 6], b: [u64; 6]) -> u64 {
+    let borrow = 0u64
+    for i in 0..6u64 {
+        let (_, next) = signet.ct.sub_borrow_u64(a[i], b[i], borrow)
+        borrow = next
+    }
+    borrow
+}
+
+// The full value (high * R + a) is below twice the modulus.
+@inline(always)
+priv fn p384_reduce(mut a: [u64; 6], high: u64, modulus: [u64; 6]) {
+    let (diff, borrow) = p384_sub_words(a, modulus)
+    signet.ct.cmov_u64_slice(high | (borrow ^ 1u64), mut a, diff)
+    signet.wipe_u64(mut diff)
+}
+
+@inline(always)
+priv fn p384_add_mod(a: [u64; 6], b: [u64; 6], modulus: [u64; 6]) -> [u64; 6] {
+    let out = [0u64; 6]
+    let carry = 0u64
+    for i in 0..6u64 {
+        let (word, next) = signet.ct.add_carry_u64(a[i], b[i], carry)
+        out[i] = word
+        carry = next
+    }
+    p384_reduce(mut out, carry, modulus)
+    out
+}
+
+@inline(always)
+priv fn p384_fsub(a: [u64; 6], b: [u64; 6]) -> [u64; 6] {
+    let (out, borrow) = p384_sub_words(a, b)
+    let mask = signet.ct.mask_u64(borrow)
+    let carry = 0u64
+    for i in 0..6u64 {
+        let (word, next) = signet.ct.add_carry_u64(out[i], p384_p[i] & mask, carry)
+        out[i] = word
+        carry = next
+    }
+    out
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn p384_mac(a: u64, b: u64, word: u64, carry: u64) -> (u64, u64) {
+    let product = a.mul_wide(b)
+    let (lo, c0) = signet.ct.add_carry_u64(product.lo, word, 0u64)
+    let (out, c1) = signet.ct.add_carry_u64(lo, carry, 0u64)
+    (out, product.hi + c0 + c1)
+}
+
+// Schoolbook multiplication followed by Montgomery REDC. n0 = -modulus[0]^-1 mod 2^64.
+@overflow(wrap)
+priv fn p384_mont(a: [u64; 6], b: [u64; 6], modulus: [u64; 6], n0: u64) -> [u64; 6] {
+    let t = [0u64; 13]
+    for i in 0..6u64 {
+        let carry = 0u64
+        for j in 0..6u64 {
+            let (word, next) = p384_mac(a[i], b[j], t[i + j], carry)
+            t[i + j] = word
+            carry = next
+        }
+        t[i + 6u64] = carry
+    }
+    for i in 0..6u64 {
+        let q = t[i] * n0
+        let carry = 0u64
+        for j in 0..6u64 {
+            let (word, next) = p384_mac(q, modulus[j], t[i + j], carry)
+            t[i + j] = word
+            carry = next
+        }
+        let j = i + 6u64
+        let (word, bit) = signet.ct.add_carry_u64(t[j], carry, 0u64)
+        t[j] = word
+        carry = bit
+        for k in j + 1u64..13u64 {
+            let (word, next) = signet.ct.add_carry_u64(t[k], 0u64, carry)
+            t[k] = word
+            carry = next
+        }
+    }
+    let out = [0u64; 6]
+    for i in 0..6u64 { out[i] = t[i + 6u64] }
+    p384_reduce(mut out, t[12], modulus)
+    signet.wipe_u64(mut t)
+    out
+}
+
+@inline(always)
+priv fn p384_fadd(a: [u64; 6], b: [u64; 6]) -> [u64; 6] {
+    p384_add_mod(a, b, p384_p)
+}
+
+@inline(always)
+priv fn p384_fmul(a: [u64; 6], b: [u64; 6]) -> [u64; 6] {
+    p384_mont(a, b, p384_p, p384_p_n0)
+}
+
+@inline(always)
+priv fn p384_smul(a: [u64; 6], b: [u64; 6]) -> [u64; 6] {
+    p384_mont(a, b, p384_n, p384_n_n0)
+}
+
+// Exponents are public constants: p - 2, (p + 1) >> 2, or n - 2.
+priv fn p384_pow(a: [u64; 6], exp: [u64; 6], one: [u64; 6], modulus: [u64; 6], n0: u64) -> [u64; 6] {
+    let out = one
+    let bit = 384u64
+    while bit > 0u64 {
+        bit -= 1u64
+        out = p384_mont(out, out, modulus, n0)
+        if ((exp[bit >> 6] >> (bit & 63u64)) & 1u64) != 0u64 {
+            out = p384_mont(out, a, modulus, n0)
+        }
+    }
+    out
+}
+
+// Homogeneous projective coordinates: (X/Z, Y/Z), with infinity (0:1:0).
+// Renes–Costello–Batina Algorithm 4, complete addition for a = -3.
+priv fn p384_point_add(p: [[u64; 6]; 3], q: [[u64; 6]; 3]) -> [[u64; 6]; 3] {
+    let t0 = p384_fmul(p[0], q[0])
+    let t1 = p384_fmul(p[1], q[1])
+    let t2 = p384_fmul(p[2], q[2])
+    let t3 = p384_fmul(p384_fadd(p[0], p[1]), p384_fadd(q[0], q[1]))
+    t3 = p384_fsub(t3, p384_fadd(t0, t1))
+    let t4 = p384_fmul(p384_fadd(p[1], p[2]), p384_fadd(q[1], q[2]))
+    t4 = p384_fsub(t4, p384_fadd(t1, t2))
+    let y = p384_fmul(p384_fadd(p[0], p[2]), p384_fadd(q[0], q[2]))
+    y = p384_fsub(y, p384_fadd(t0, t2))
+    let x = p384_fsub(y, p384_fmul(p384_b, t2))
+    x = p384_fadd(x, p384_fadd(x, x))
+    let z = p384_fsub(t1, x)
+    x = p384_fadd(t1, x)
+    y = p384_fmul(p384_b, y)
+    t2 = p384_fadd(t2, p384_fadd(t2, t2))
+    y = p384_fsub(p384_fsub(y, t2), t0)
+    y = p384_fadd(y, p384_fadd(y, y))
+    t0 = p384_fsub(p384_fadd(t0, p384_fadd(t0, t0)), t2)
+    t1 = p384_fmul(t4, y)
+    t2 = p384_fmul(t0, y)
+    y = p384_fadd(p384_fmul(x, z), t2)
+    x = p384_fsub(p384_fmul(t3, x), t1)
+    z = p384_fadd(p384_fmul(t4, z), p384_fmul(t3, t0))
+    signet.wipe_u64(mut t0)
+    signet.wipe_u64(mut t1)
+    signet.wipe_u64(mut t2)
+    signet.wipe_u64(mut t3)
+    signet.wipe_u64(mut t4)
+    [x, y, z]
+}
+
+// Renes–Costello–Batina Algorithm 6, exception-free doubling for a = -3.
+priv fn p384_point_double(p: [[u64; 6]; 3]) -> [[u64; 6]; 3] {
+    let t0 = p384_fmul(p[0], p[0])
+    let t1 = p384_fmul(p[1], p[1])
+    let t2 = p384_fmul(p[2], p[2])
+    let t3 = p384_fmul(p[0], p[1])
+    t3 = p384_fadd(t3, t3)
+    let z = p384_fmul(p[0], p[2])
+    z = p384_fadd(z, z)
+    let y = p384_fsub(p384_fmul(p384_b, t2), z)
+    y = p384_fadd(y, p384_fadd(y, y))
+    let x = p384_fsub(t1, y)
+    y = p384_fmul(x, p384_fadd(t1, y))
+    x = p384_fmul(x, t3)
+    t2 = p384_fadd(t2, p384_fadd(t2, t2))
+    z = p384_fsub(p384_fsub(p384_fmul(p384_b, z), t2), t0)
+    z = p384_fadd(z, p384_fadd(z, z))
+    t0 = p384_fsub(p384_fadd(t0, p384_fadd(t0, t0)), t2)
+    y = p384_fadd(y, p384_fmul(t0, z))
+    t0 = p384_fmul(p[1], p[2])
+    t0 = p384_fadd(t0, t0)
+    x = p384_fsub(x, p384_fmul(t0, z))
+    z = p384_fmul(t0, t1)
+    z = p384_fadd(z, z)
+    z = p384_fadd(z, z)
+    signet.wipe_u64(mut t0)
+    signet.wipe_u64(mut t1)
+    signet.wipe_u64(mut t2)
+    signet.wipe_u64(mut t3)
+    [x, y, z]
+}
+
+priv fn p384_point_wipe(mut p: [[u64; 6]; 3]) {
+    for axis in 0..3u64 { signet.wipe_u64(mut p[axis]) }
+}
+
+priv fn p384_point_mul(p: [[u64; 6]; 3], scalar: [u64; 6]) -> [[u64; 6]; 3] {
+    let table = [[p384_zero_words; 3]; 16]
+    table[0] = p384_infinity
+    table[1] = p
+    for i in 2u64..16u64 { table[i] = p384_point_add(table[i - 1u64], p) }
+    let out = p384_infinity
+    let shift = 384u64
+    while shift > 0u64 {
+        shift -= 4u64
+        for _ in 0..4u64 { out = p384_point_double(out) }
+        let index = (scalar[shift >> 6] >> (shift & 63u64)) & 15u64
+        let selected = [p384_zero_words; 3]
+        for row in 0..16u64 {
+            let hit = signet.ct.eq_u64(index, row)
+            for axis in 0..3u64 { signet.ct.cmov_u64_slice(hit, mut selected[axis], table[row][axis]) }
+        }
+        out = p384_point_add(out, selected)
+        p384_point_wipe(mut selected)
+    }
+    out
+}
+
+priv fn p384_load(data: [u8], at: u64) -> [u64; 6] {
+    let out = [0u64; 6]
+    for i in 0..6u64 { out[i] = std.bytes.load_u64_be(data, at + (5u64 - i) * 8u64) }
+    out
+}
+
+priv fn p384_store(mut data: [u8], at: u64, a: [u64; 6]) {
+    for i in 0..6u64 { std.bytes.store_u64_be_slice(mut data, at + (5u64 - i) * 8u64, a[i]) }
+}
+
+priv fn p384_valid(a: [u64; 6], modulus: [u64; 6]) -> u64 {
+    (p384_zero(a) ^ 1u64) & p384_lt(a, modulus)
+}
+
+priv fn p384_secret(secret: [u8; 48]) -> [u64; 6] fails { signet.Error } {
+    let d = p384_load(secret, 0u64)
+    // Key validity is part of the public result. Do not distinguish zero from out of range.
+    if p384_valid(d, p384_n) == 0u64 {
+        signet.wipe_u64(mut d)
+        fail signet.Error.InvalidKey
+    }
+    d
+}
+
+priv fn p384_affine_x(p: [[u64; 6]; 3]) -> [u64; 6] {
+    let zi = p384_pow(p[2], p384_p_inv, p384_p_one, p384_p, p384_p_n0)
+    let x = p384_fmul(p384_fmul(p[0], zi), p384_one)
+    signet.wipe_u64(mut zi)
+    x
+}
+
+priv fn p384_decode(sec1: [u8]) -> [[u64; 6]; 3] fails { signet.Error } {
+    if sec1.len() != 49u64 && sec1.len() != 97u64 { fail signet.Error.InvalidKey }
+    let x_words = p384_load(sec1, 1u64)
+    if p384_valid(x_words, p384_p) == 0u64 { fail signet.Error.InvalidKey }
+    let x = p384_fmul(x_words, p384_p_r2)
+    let rhs = p384_fadd(p384_fsub(p384_fmul(p384_fmul(x, x), x), p384_fadd(x, p384_fadd(x, x))), p384_b)
+    let y = p384_zero_words
+    if sec1.len() == 97u64 {
+        if sec1[0] != 4u8 { fail signet.Error.InvalidKey }
+        let y_words = p384_load(sec1, 49u64)
+        if p384_valid(y_words, p384_p) == 0u64 { fail signet.Error.InvalidKey }
+        y = p384_fmul(y_words, p384_p_r2)
+    } else {
+        if sec1[0] != 2u8 && sec1[0] != 3u8 { fail signet.Error.InvalidKey }
+        y = p384_pow(rhs, p384_p_sqrt, p384_p_one, p384_p, p384_p_n0)
+        let parity = p384_fmul(y, p384_one)[0] & 1u64
+        let neg = p384_fsub(p384_zero_words, y)
+        signet.ct.cmov_u64_slice(parity ^ (sec1[0].to_u64() & 1u64), mut y, neg)
+    }
+    let check = p384_fsub(p384_fmul(y, y), rhs)
+    if (p384_zero(y) | (p384_zero(check) ^ 1u64)) != 0u64 { fail signet.Error.InvalidKey }
+    [x, y, p384_p_one]
+}
+
+priv fn p384_public(secret: [u8; 48]) -> [[u64; 6]; 2] fails { signet.Error } {
+    let d = p384_secret(secret)?
+    let p = p384_point_mul(p384_generator, d)
+    signet.wipe_u64(mut d)
+    let zi = p384_pow(p[2], p384_p_inv, p384_p_one, p384_p, p384_p_n0)
+    let x = p384_fmul(p384_fmul(p[0], zi), p384_one)
+    let y = p384_fmul(p384_fmul(p[1], zi), p384_one)
+    signet.wipe_u64(mut zi)
+    p384_point_wipe(mut p)
+    [x, y]
+}
+
+/// Derives a SEC 1 uncompressed public key from a nonzero big-endian scalar below the group order.
+pub fn p384_public_key(secret: [u8; 48]) -> [u8; 97] fails { signet.Error } {
+    let xy = p384_public(secret)?
+    let out = [0u8; 97]
+    out[0] = 4u8
+    p384_store(mut out, 1u64, xy[0])
+    p384_store(mut out, 49u64, xy[1])
+    out
+}
+
+/// Derives a SEC 1 compressed public key from a nonzero big-endian scalar below the group order.
+pub fn p384_public_key_compressed(secret: [u8; 48]) -> [u8; 49] fails { signet.Error } {
+    let xy = p384_public(secret)?
+    let out = [0u8; 49]
+    out[0] = 2u8 | (xy[1][0].to_u8() & 1u8)
+    p384_store(mut out, 1u64, xy[0])
+    out
+}
+
+/// Returns the raw big-endian shared x-coordinate. Apply a protocol KDF before use as a key.
+pub fn p384_ecdh(secret: [u8; 48], peer_sec1: [u8]) -> [u8; 48] fails { signet.Error } {
+    let peer = p384_decode(peer_sec1)?
+    let d = p384_secret(secret)?
+    let p = p384_point_mul(peer, d)
+    signet.wipe_u64(mut d)
+    let infinity = p384_zero(p[2])
+    let x = p384_affine_x(p)
+    p384_point_wipe(mut p)
+    let out = [0u8; 48]
+    p384_store(mut out, 0u64, x)
+    signet.wipe_u64(mut x)
+    // For validated inputs, a nonzero scalar times a point of prime order never reaches infinity.
+    if infinity != 0u64 {
+        signet.wipe(mut out)
+        fail signet.Error.InvalidKey
+    }
+    out
+}
+
+// RFC 2104 HMAC for RFC 6979's digest-sized K and fixed-length input segments.
+priv fn p384_hmac(key: [u8; 48], v: [u8; 48], tail: [u8]) -> [u8; 48] {
+    let pad = [0x36u8; 128]
+    for i in 0..48u64 { pad[i] ^= key[i] }
+    let inner = signet.hash.Sha384.new()
+    inner.update(pad)
+    inner.update(v)
+    inner.update(tail)
+    let digest = inner.finalize()
+    inner.wipe()
+    for i in 0..128u64 { pad[i] ^= 0x6au8 }
+    let outer = signet.hash.Sha384.new()
+    outer.update(pad)
+    outer.update(digest)
+    let out = outer.finalize()
+    outer.wipe()
+    signet.wipe(mut digest)
+    signet.wipe(mut pad)
+    out
+}
+
+// RFC 6979 §3.2. bits2int is the identity here. bits2octets reduces the digest once.
+priv fn p384_nonce(secret: [u8; 48], digest: [u64; 6]) -> ([u64; 6], u64) {
+    let seed = [0u8; 97]
+    for i in 0..48u64 { seed[1u64 + i] = secret[i] }
+    p384_store(mut seed, 49u64, digest)
+    let key = [0u8; 48]
+    let v = [1u8; 48]
+    key = p384_hmac(key, v, seed)
+    v = p384_hmac(key, v, b"")
+    seed[0] = 1u8
+    key = p384_hmac(key, v, seed)
+    v = p384_hmac(key, v, b"")
+    signet.wipe(mut seed)
+
+    // tradeoff: four branchless RFC 6979 step-h draws, bound < 2^-768 nonce exhaustion in the PRF model, revisit if callers require unbounded retries.
+    let nonce = p384_one
+    let found = 0u64
+    for i in 0..4u64 {
+        v = p384_hmac(key, v, b"")
+        let candidate = p384_load(v, 0u64)
+        let valid = p384_valid(candidate, p384_n)
+        signet.ct.cmov_u64_slice(valid & (found ^ 1u64), mut nonce, candidate)
+        found |= valid
+        signet.wipe_u64(mut candidate)
+        if i < 3u64 {
+            key = p384_hmac(key, v, [0u8])
+            v = p384_hmac(key, v, b"")
+        }
+    }
+    signet.wipe(mut key)
+    signet.wipe(mut v)
+    (nonce, found)
+}
+
+/// Signs a precomputed SHA-384 digest and returns fixed-width big-endian r || s with low S.
+pub fn p384_ecdsa_sign_digest(secret: [u8; 48], digest48: [u8; 48]) -> [u8; 96] fails { signet.Error } {
+    let d = p384_secret(secret)?
+    let e = p384_load(digest48, 0u64)
+    p384_reduce(mut e, 0u64, p384_n)
+    let (k, found) = p384_nonce(secret, e)
+    let p = p384_point_mul(p384_generator, k)
+    let r = p384_affine_x(p)
+    p384_point_wipe(mut p)
+    p384_reduce(mut r, 0u64, p384_n)
+
+    let km = p384_smul(k, p384_n_r2)
+    signet.wipe_u64(mut k)
+    let ki = p384_pow(km, p384_n_inv, p384_n_one, p384_n, p384_n_n0)
+    signet.wipe_u64(mut km)
+    let dm = p384_smul(d, p384_n_r2)
+    signet.wipe_u64(mut d)
+    let rd = p384_smul(r, dm)
+    signet.wipe_u64(mut dm)
+    let sum = p384_add_mod(e, rd, p384_n)
+    signet.wipe_u64(mut rd)
+    let s = p384_smul(sum, ki)
+    signet.wipe_u64(mut sum)
+    signet.wipe_u64(mut ki)
+    let (low, _) = p384_sub_words(p384_n, s)
+    signet.ct.cmov_u64_slice(p384_lt(p384_n_half, s), mut s, low)
+    signet.wipe_u64(mut low)
+
+    let ok = found & ((p384_zero(r) | p384_zero(s)) ^ 1u64)
+    let sig = [0u8; 96]
+    p384_store(mut sig, 0u64, r)
+    p384_store(mut sig, 48u64, s)
+    signet.wipe_u64(mut r)
+    signet.wipe_u64(mut s)
+    // Reject a degenerate signature as in FIPS 186-5. Expose only the final result.
+    if ok == 0u64 {
+        signet.wipe(mut sig)
+        fail signet.Error.InvalidNonce
+    }
+    sig
+}
+
+/// Hashes a message with SHA-384 and signs it with deterministic ECDSA and low S.
+pub fn p384_ecdsa_sign_sha384(secret: [u8; 48], msg: [u8]) -> [u8; 96] fails { signet.Error } {
+    p384_ecdsa_sign_digest(secret, signet.hash.sha384(msg))?
+}
+
+priv fn p384_verify(pub_sec1: [u8], digest: [u8; 48], sig: [u8; 96], allow_high_s: bool) -> () fails { signet.Error } {
+    let pub_point = p384_decode(pub_sec1)?
+    let r = p384_load(sig, 0u64)
+    let s = p384_load(sig, 48u64)
+    if (p384_valid(r, p384_n) & p384_valid(s, p384_n)) == 0u64 { fail signet.Error.AuthFailed }
+    if !allow_high_s && p384_lt(p384_n_half, s) != 0u64 { fail signet.Error.AuthFailed }
+    let e = p384_load(digest, 0u64)
+    p384_reduce(mut e, 0u64, p384_n)
+    let w = p384_pow(p384_smul(s, p384_n_r2), p384_n_inv, p384_n_one, p384_n, p384_n_n0)
+    let u1 = p384_smul(e, w)
+    let u2 = p384_smul(r, w)
+    let p = p384_point_add(p384_point_mul(p384_generator, u1), p384_point_mul(pub_point, u2))
+    if p384_zero(p[2]) != 0u64 { fail signet.Error.AuthFailed }
+    // Reduce x, rather than adding n to r, so there is no r + n overflow path.
+    let x = p384_affine_x(p)
+    p384_reduce(mut x, 0u64, p384_n)
+    let (diff, _) = p384_sub_words(x, r)
+    if p384_zero(diff) == 0u64 { fail signet.Error.AuthFailed }
+}
+
+/// Verifies a fixed-width r || s signature over a precomputed SHA-384 digest and rejects high S.
+pub fn p384_ecdsa_verify_digest(pub_sec1: [u8], digest48: [u8; 48], sig96: [u8; 96]) -> () fails { signet.Error } {
+    p384_verify(pub_sec1, digest48, sig96, false)?
+}
+
+/// Verifies a fixed-width r || s signature over a message hashed with SHA-384 and rejects high S.
+pub fn p384_ecdsa_verify_sha384(pub_sec1: [u8], msg: [u8], sig96: [u8; 96]) -> () fails { signet.Error } {
+    p384_ecdsa_verify_digest(pub_sec1, signet.hash.sha384(msg), sig96)?
+}
+
+/// Verifies a fixed-width r || s signature over a precomputed digest, accepting either S representative.
+pub fn p384_ecdsa_verify_digest_allow_high_s(pub_sec1: [u8], digest48: [u8; 48], sig96: [u8; 96]) -> () fails { signet.Error } {
+    p384_verify(pub_sec1, digest48, sig96, true)?
+}

@@ -1,0 +1,257 @@
+namespace signet.mac
+
+priv const POLY_MASK44: u64 = 0xfffffffffff
+priv const POLY_MASK42: u64 = 0x3ffffffffff
+priv const POLY_MASK26: u64 = 0x3ffffff
+
+pub struct Poly1305 {
+    priv key: [u8; 32]
+    priv h: [u64; 3]
+    priv tail: [u8; 16]
+    priv used: u64
+}
+
+pub fn Poly1305.new(key: [u8; 32]) -> Poly1305 {
+    Poly1305 { key, h: [0u64; 3], tail: [0u8; 16], used: 0u64 }
+}
+
+@inline(always)
+priv fn poly1305_limbs(lo: u64, hi: u64, high: u64) -> [u64; 3] {
+    [lo & POLY_MASK44, ((lo >> 44) | (hi << 20)) & POLY_MASK44, (hi >> 24) | high]
+}
+
+priv fn poly1305_r(key: [u8; 32]) -> [u64; 3] {
+    poly1305_limbs(std.bytes.load_u64_le(key, 0) & 0x0ffffffc0fffffffu64,
+                   std.bytes.load_u64_le(key, 8) & 0x0ffffffc0ffffffcu64, 0u64)
+}
+
+
+@inline(always)
+@overflow(wrap)
+priv fn poly1305_sum3(x: std.u64.Wide, y: std.u64.Wide, z: std.u64.Wide, carry: u64) -> (u64, u64) {
+    let (a, c0) = signet.ct.add_carry_u64(x.lo, y.lo, 0u64)
+    let (b, c1) = signet.ct.add_carry_u64(a, z.lo, 0u64)
+    let (lo, c2) = signet.ct.add_carry_u64(b, carry, 0u64)
+    (lo, x.hi + y.hi + z.hi + c0 + c1 + c2)
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn poly1305_mul(mut h: [u64; 3], r: [u64; 3]) {
+    let a = h[0]
+    let b = h[1]
+    let c = h[2]
+    let s1 = 20u64 * r[1]
+    let s2 = 20u64 * r[2]
+    let (lo0, hi0) = poly1305_sum3(a.mul_wide(r[0]), b.mul_wide(s2), c.mul_wide(s1), 0u64)
+    let (lo1, hi1) = poly1305_sum3(a.mul_wide(r[1]), b.mul_wide(r[0]), c.mul_wide(s2), (lo0 >> 44) | (hi0 << 20))
+    let (lo2, hi2) = poly1305_sum3(a.mul_wide(r[2]), b.mul_wide(r[1]), c.mul_wide(r[0]), (lo1 >> 44) | (hi1 << 20))
+    let folded = (lo0 & POLY_MASK44) + 5u64 * ((lo2 >> 42) | (hi2 << 22))
+    h[0] = folded & POLY_MASK44
+    h[1] = (lo1 & POLY_MASK44) + (folded >> 44)
+    h[2] = lo2 & POLY_MASK42
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn poly1305_block(mut h: [u64; 3], r: [u64; 3], data: [u8], at: u64, high: u64) {
+    let lo = std.bytes.load_u64_le(data, at)
+    let hi = std.bytes.load_u64_le(data, at + 8u64)
+    h[0] += lo & POLY_MASK44
+    h[1] += ((lo >> 44) | (hi << 20)) & POLY_MASK44
+    h[2] += (hi >> 24) | high
+    poly1305_mul(mut h, r)
+}
+
+@overflow(wrap)
+priv fn poly1305_reduce(mut h: [u64; 3]) {
+    for _ in 0..2 {
+        h[1] += h[0] >> 44
+        h[0] &= POLY_MASK44
+        h[2] += h[1] >> 44
+        h[1] &= POLY_MASK44
+        h[0] += 5u64 * (h[2] >> 42)
+        h[2] &= POLY_MASK42
+    }
+    let g = [0u64; 3]
+    g[0] = h[0] + 5u64
+    g[1] = h[1] + (g[0] >> 44)
+    g[2] = h[2] + (g[1] >> 44)
+    let mask = signet.ct.barrier_u64(0u64 - (g[2] >> 42))
+    g[0] &= POLY_MASK44
+    g[1] &= POLY_MASK44
+    g[2] &= POLY_MASK42
+    for i in 0..3 { h[i] ^= (h[i] ^ g[i]) & mask }
+    signet.wipe_u64(mut g)
+}
+
+
+@inline(always)
+priv fn poly1305_columns(h: [u64; 3], mut dst: [u32; 20], lane: u64) {
+    dst[lane] = (h[0] & POLY_MASK26).to_u32()
+    dst[4u64 + lane] = (((h[0] >> 26) | (h[1] << 18)) & POLY_MASK26).to_u32()
+    dst[8u64 + lane] = ((h[1] >> 8) & POLY_MASK26).to_u32()
+    dst[12u64 + lane] = (((h[1] >> 34) | (h[2] << 10)) & POLY_MASK26).to_u32()
+    dst[16u64 + lane] = (h[2] >> 16).to_u32()
+}
+
+@inline(always)
+priv fn poly1305_widen(x: simd<u32, 4>) -> simd<u64, 4> {
+    let v = std.simd.u32x4.to_array(x)
+    std.simd.u64x4.from_array([v[0].to_u64(), v[1].to_u64(), v[2].to_u64(), v[3].to_u64()])
+}
+
+@inline(always)
+priv fn poly1305_narrow(x: simd<u64, 4>) -> simd<u32, 4> {
+    let v = std.simd.u64x4.to_array(x)
+    std.simd.u32x4.from_array([v[0].to_u32(), v[1].to_u32(), v[2].to_u32(), v[3].to_u32()])
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn poly1305_four(mut state: [u32; 20], powers: [u32; 20], data: [u8]) {
+    let mask = std.simd.u64x4.splat(POLY_MASK26)
+    let shift = std.simd.u64x4.splat(26u64)
+    let m = std.simd.u32x4.splat(0x3ffffffu32)
+    let b0 = std.simd.u32x4.to_array(std.simd.u32x4.load(data, 0))
+    let b1 = std.simd.u32x4.to_array(std.simd.u32x4.load(data, 16))
+    let b2 = std.simd.u32x4.to_array(std.simd.u32x4.load(data, 32))
+    let b3 = std.simd.u32x4.to_array(std.simd.u32x4.load(data, 48))
+    let w0 = std.simd.u32x4.from_array([b0[0], b1[0], b2[0], b3[0]])
+    let w1 = std.simd.u32x4.from_array([b0[1], b1[1], b2[1], b3[1]])
+    let w2 = std.simd.u32x4.from_array([b0[2], b1[2], b2[2], b3[2]])
+    let w3 = std.simd.u32x4.from_array([b0[3], b1[3], b2[3], b3[3]])
+    let a0 = poly1305_widen(std.simd.u32x4.load_slice(state, 0) + (w0 & m))
+    let k0 = std.simd.u32x4.load_slice(powers, 0)
+    let r0 = poly1305_widen(k0)
+    let a1 = poly1305_widen(std.simd.u32x4.load_slice(state, 4) + (((w0 >> std.simd.u32x4.splat(26u32)) | (w1 << std.simd.u32x4.splat(6u32))) & m))
+    let k1 = std.simd.u32x4.load_slice(powers, 4)
+    let r1 = poly1305_widen(k1)
+    let s1 = poly1305_widen(k1 * std.simd.u32x4.splat(5u32))
+    let a2 = poly1305_widen(std.simd.u32x4.load_slice(state, 8) + (((w1 >> std.simd.u32x4.splat(20u32)) | (w2 << std.simd.u32x4.splat(12u32))) & m))
+    let k2 = std.simd.u32x4.load_slice(powers, 8)
+    let r2 = poly1305_widen(k2)
+    let s2 = poly1305_widen(k2 * std.simd.u32x4.splat(5u32))
+    let a3 = poly1305_widen(std.simd.u32x4.load_slice(state, 12) + (((w2 >> std.simd.u32x4.splat(14u32)) | (w3 << std.simd.u32x4.splat(18u32))) & m))
+    let k3 = std.simd.u32x4.load_slice(powers, 12)
+    let r3 = poly1305_widen(k3)
+    let s3 = poly1305_widen(k3 * std.simd.u32x4.splat(5u32))
+    let a4 = poly1305_widen(std.simd.u32x4.load_slice(state, 16) + ((w3 >> std.simd.u32x4.splat(8u32)) | std.simd.u32x4.splat(1u32 << 24)))
+    let k4 = std.simd.u32x4.load_slice(powers, 16)
+    let r4 = poly1305_widen(k4)
+    let s4 = poly1305_widen(k4 * std.simd.u32x4.splat(5u32))
+    let d0 = a0 * r0 + a1 * s4 + a2 * s3 + a3 * s2 + a4 * s1
+    let d1 = a0 * r1 + a1 * r0 + a2 * s4 + a3 * s3 + a4 * s2
+    let d2 = a0 * r2 + a1 * r1 + a2 * r0 + a3 * s4 + a4 * s3
+    let d3 = a0 * r3 + a1 * r2 + a2 * r1 + a3 * r0 + a4 * s4
+    let d4 = a0 * r4 + a1 * r3 + a2 * r2 + a3 * r1 + a4 * r0
+    let e1 = d1 + (d0 >> shift)
+    let e3 = d3 + (d2 >> shift)
+    let e4 = d4 + (e3 >> shift)
+    let e2 = (d2 & mask) + (e1 >> shift)
+    let e0 = (d0 & mask) + ((e4 >> shift) * std.simd.u64x4.splat(5u64))
+    std.simd.u32x4.store_slice(poly1305_narrow(e0 & mask), mut state, 0)
+    std.simd.u32x4.store_slice(poly1305_narrow((e1 & mask) + (e0 >> shift)), mut state, 4)
+    std.simd.u32x4.store_slice(poly1305_narrow(e2 & mask), mut state, 8)
+    std.simd.u32x4.store_slice(poly1305_narrow((e3 & mask) + (e2 >> shift)), mut state, 12)
+    std.simd.u32x4.store_slice(poly1305_narrow(e4 & mask), mut state, 16)
+}
+
+@overflow(wrap)
+priv fn poly1305_bulk(mut h: [u64; 3], r: [u64; 3], data: [u8], start: u64) -> u64 {
+    let powers = [0u32; 20]
+    let step = [0u32; 20]
+    let state = [0u32; 20]
+    let power = r
+    for i in 0..4 {
+        poly1305_reduce(mut power)
+        poly1305_columns(power, mut powers, 3u64 - i)
+        if i < 3u64 { poly1305_mul(mut power, r) }
+    }
+    signet.wipe_u64(mut power)
+    for i in 0..5 {
+        let at = i << 2
+        std.simd.u32x4.store_slice(std.simd.u32x4.splat(powers[at]), mut step, at)
+    }
+    poly1305_reduce(mut h)
+    poly1305_columns(h, mut state, 0u64)
+    let at = start
+    while data.len() - at >= 128u64 {
+        poly1305_four(mut state, step, data[at..(at + 64u64)])
+        at += 64u64
+    }
+    poly1305_four(mut state, powers, data[at..(at + 64u64)])
+    let sums = [0u64; 5]
+    for i in 0..5 { sums[i] = std.simd.u32x4.reduce_add(std.simd.u32x4.load_slice(state, i << 2)).to_u64() }
+    for i in 0..4 {
+        sums[i + 1u64] += sums[i] >> 26
+        sums[i] &= POLY_MASK26
+    }
+    h[0] = (sums[0] | ((sums[1] & 0x3ffffu64) << 26)) + 5u64 * (sums[4] >> 26)
+    h[1] = (sums[1] >> 18) | (sums[2] << 8) | ((sums[3] & 0x3ffu64) << 34)
+    h[2] = (sums[3] >> 10) | ((sums[4] & POLY_MASK26) << 16)
+    signet.wipe_u64(mut sums)
+    signet.wipe_u32(mut state)
+    signet.wipe_u32(mut step)
+    signet.wipe_u32(mut powers)
+    at + 64u64
+}
+
+pub fn Poly1305.update(mut p: Poly1305, data: [u8]) {
+    let used = p.used
+    let room = 16u64 - used
+    if data.len() < room {
+        for i in 0..data.len() { p.tail[used + i] = data[i] }
+        p.used = used + data.len()
+        return
+    }
+    let r = poly1305_r(p.key)
+    let at = 0u64
+    if used != 0u64 {
+        for i in 0..room { p.tail[used + i] = data[i] }
+        poly1305_block(mut p.h, r, p.tail, 0u64, 1u64 << 40)
+        at = room
+    }
+    if data.len() - at >= 256u64 { at = poly1305_bulk(mut p.h, r, data, at) }
+    while data.len() - at >= 16u64 {
+        poly1305_block(mut p.h, r, data, at, 1u64 << 40)
+        at += 16u64
+    }
+    let pending = data.len() - at
+    for i in 0..pending { p.tail[i] = data[at + i] }
+    p.used = pending
+    signet.wipe_u64(mut r)
+}
+
+pub fn Poly1305.wipe(mut p: Poly1305) {
+    signet.wipe(mut p.key)
+    signet.wipe_u64(mut p.h)
+    signet.wipe(mut p.tail)
+    p.used = 0u64
+}
+
+@overflow(wrap)
+pub fn Poly1305.finalize(mut p: Poly1305) -> signet.Tag16 {
+    let used = p.used
+    if used != 0u64 {
+        p.tail[used] = 1u8
+        for i in (used + 1u64)..16u64 { p.tail[i] = 0u8 }
+        let r = poly1305_r(p.key)
+        poly1305_block(mut p.h, r, p.tail, 0u64, 0u64)
+        signet.wipe_u64(mut r)
+    }
+    poly1305_reduce(mut p.h)
+    let out = [0u8; 16]
+    let (lo, carry) = signet.ct.add_carry_u64(p.h[0] | (p.h[1] << 44), std.bytes.load_u64_le(p.key, 16), 0u64)
+    let hi = ((p.h[1] >> 20) | (p.h[2] << 24)) + std.bytes.load_u64_le(p.key, 24) + carry
+    std.bytes.store_u64_le_slice(mut out, 0, lo)
+    std.bytes.store_u64_le_slice(mut out, 8, hi)
+    p.wipe()
+    signet.Tag16.from_bytes(out)
+}
+
+pub fn poly1305(key: [u8; 32], data: [u8]) -> signet.Tag16 {
+    let p = Poly1305.new(key)
+    p.update(data)
+    p.finalize()
+}

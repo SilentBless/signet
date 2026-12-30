@@ -1,0 +1,74 @@
+namespace suite.hybrid_kem
+
+test "draft-connolly-cfrg-xwing-kem-11 Appendix C official KAT matches pk, ct, and ss bit-for-bit" {
+    let seed_vec = signet.encoding.hex_decode_alloc(b"ef58538b8d23f87732ea63b02b4fa0f4873360e2841928cd60dd4cee8cc0d4c9")?
+    let eseed_vec = signet.encoding.hex_decode_alloc(b"22a96188d032675c8ac850933c7aff1533b94c834adbb69c6115bad4692d8619f90b0cdf8a7b9c264029ac185b70b83f2801f2f4b3f70c593ea3aeeb613a7f1b")?
+    let expected_ss = signet.encoding.hex_decode_alloc(b"953f7f4e8c5b5049bdc771d1dffada0dd961477d1a2ae0988baa7ea6898d893f")?
+    let expected_pk_prefix = signet.encoding.hex_decode_alloc(b"36244278824f77c621c660892c1c3886a9560caa52a97c461fd3958a598e749b")?
+    let expected_pk_tail = signet.encoding.hex_decode_alloc(b"c1c013747dfee80fb35b5299f555dcc2b787ea4f6f16ffdf66952461")?
+    let expected_ct_prefix = signet.encoding.hex_decode_alloc(b"0d2e38cbf17a2e2e4e0c87a94ca1e7701ae1552e02509b3b00f9c82c39e3fd43")?
+    let expected_ct_tail = signet.encoding.hex_decode_alloc(b"ca934f541d4cc520fa64de6b6e1c3c8e03db5971a445992227c825590688d203523f527161137334")?
+
+    let sk = [0u8; 32]
+    for i in 0..32u64 { sk[i] = seed_vec[i] }
+    let eseed = [0u8; 64]
+    for i in 0..64u64 { eseed[i] = eseed_vec[i] }
+
+    let pk = [0u8; 1216]
+    signet.pqc.xwing_keygen(sk, mut pk)
+    assert pk[0..32].eq(expected_pk_prefix.view_of())
+    assert pk[1188..1216].eq(expected_pk_tail.view_of())
+
+    let ct = [0u8; 1120]
+    let ss_enc = signet.pqc.xwing_encaps(pk, eseed, mut ct)?
+    assert ct[0..32].eq(expected_ct_prefix.view_of())
+    assert ct[1080..1120].eq(expected_ct_tail.view_of())
+    assert ss_enc.eq(expected_ss.view_of())
+
+    let ss_dec = signet.pqc.xwing_decaps(sk, ct)?
+    assert ss_dec.eq(expected_ss.view_of())
+
+    // Tampered ML-KEM ciphertext yields implicit-rejection non-matching shared secret without error.
+    let bad_ct = ct
+    bad_ct[0] ^= 0x01u8
+    let ss_bad_m = signet.pqc.xwing_decaps(sk, bad_ct)?
+    assert !signet.ct.eq32(ss_bad_m, ss_enc)
+
+    // Tampered X25519 ciphertext component also changes combiner output via ct_X binding.
+    let bad_ct_x = ct
+    bad_ct_x[1100] ^= 0x01u8
+    let ss_bad_x = signet.pqc.xwing_decaps(sk, bad_ct_x)?
+    assert !signet.ct.eq32(ss_bad_x, ss_enc)
+
+    // Non-canonical ML-KEM encapsulation key (>= 3329 in first 12-bit coeff: 0xfff) fails InvalidKey.
+    let bad_pk = pk
+    bad_pk[0] = 0xffu8
+    bad_pk[1] = 0xffu8
+    let dummy_ct = [0u8; 1120]
+    assert (try signet.pqc.xwing_encaps(bad_pk, eseed, mut dummy_ct)) is .Err(.InvalidKey)
+}
+
+test "TLS 1.3 X25519MLKEM768 round-trips 64-byte shared secret and rejects low-order X25519 shares" {
+    let d = [0x11u8; 32]
+    let z = [0x22u8; 32]
+    let sk_x = [0x33u8; 32]
+    let ek = [0u8; 1216]
+    let dk = [0u8; 2432]
+    signet.pqc.x25519_mlkem768_keygen(d, z, sk_x, mut ek, mut dk)
+
+    let m = [0x44u8; 32]
+    let eph_x = [0x55u8; 32]
+    let ct = [0u8; 1120]
+    let ss_client = signet.pqc.x25519_mlkem768_encaps(ek, m, eph_x, mut ct)?
+    let ss_server = signet.pqc.x25519_mlkem768_decaps(dk, ct)?
+    assert signet.ct.eq64(ss_client, ss_server)
+
+    // All-zero low-order X25519 peer share in ek[1184..1216] or ct[1088..1120] is rejected per RFC 8446 §7.4.2.
+    let bad_ek = ek
+    for i in 1184u64..1216u64 { bad_ek[i] = 0u8 }
+    assert (try signet.pqc.x25519_mlkem768_encaps(bad_ek, m, eph_x, mut ct)) is .Err(.InvalidKey)
+
+    let bad_ct = ct
+    for i in 1088u64..1120u64 { bad_ct[i] = 0u8 }
+    assert (try signet.pqc.x25519_mlkem768_decaps(dk, bad_ct)) is .Err(.InvalidKey)
+}

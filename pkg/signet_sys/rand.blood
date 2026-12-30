@@ -1,0 +1,47 @@
+namespace signet_sys
+
+/// Fills `dst` from the OS cryptographic entropy source (`std.sys.Random`), wiping the temporary buffer.
+pub fn fill_random(mut dst: [u8]) -> () needs { std.sys.Random } fails { std.os.Errno } {
+    let n = dst.len()
+    if n == 0u64 { return }
+    let raw = std.sys.Random.bytes(n)?
+    defer raw.zeroize()
+    let view = raw.view_of()
+    if view.len() != n { fail std.os.Errno { code: std.os.EIO } }
+    for i in 0..n { dst[i] = view[i] }
+}
+
+pub fn random_bytes16() -> [u8; 16] needs { std.sys.Random } fails { std.os.Errno } {
+    let out = [0u8; 16]
+    fill_random(mut out)?
+    out
+}
+
+pub fn random_bytes24() -> [u8; 24] needs { std.sys.Random } fails { std.os.Errno } {
+    let out = [0u8; 24]
+    fill_random(mut out)?
+    out
+}
+
+pub fn random_bytes32() -> [u8; 32] needs { std.sys.Random } fails { std.os.Errno } {
+    let out = [0u8; 32]
+    fill_random(mut out)?
+    out
+}
+
+pub fn random_bytes64() -> [u8; 64] needs { std.sys.Random } fails { std.os.Errno } {
+    let out = [0u8; 64]
+    fill_random(mut out)?
+    out
+}
+
+/// Generates 32 fresh random bytes directly inside a linear `signet.SecretBox<[u8; 32]>`.
+pub fn random_secret32() -> signet.SecretBox<[u8; 32]> needs { std.sys.Random } fails { std.os.Errno } {
+    let raw = std.sys.Random.bytes(32u64)?
+    defer raw.zeroize()
+    let view = raw.view_of()
+    if view.len() != 32u64 { fail std.os.Errno { code: std.os.EIO } }
+    signet.SecretBox.init_with<[u8; 32]> { mut slot =>
+        for i in 0..32u64 { slot[i] = view[i] }
+    }
+}

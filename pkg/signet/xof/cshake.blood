@@ -1,0 +1,71 @@
+namespace signet.xof
+
+// SP 800-185 §2.3.1.
+pub fn left_encode(x: u64, mut out: [u8; 9]) -> u64 {
+    let n = 1u64
+    let v = x
+    while v > 255 { n = n + 1; v = v >> 8 }
+    out[0] = n.to_u8()
+    for i in 0..n { out[i + 1] = (x >> (8 * (n - 1 - i))).to_u8() }
+    n + 1
+}
+pub fn right_encode(x: u64, mut out: [u8; 9]) -> u64 {
+    let n = 1u64
+    let v = x
+    while v > 255 { n = n + 1; v = v >> 8 }
+    for i in 0..n { out[i] = (x >> (8 * (n - 1 - i))).to_u8() }
+    out[n] = n.to_u8()
+    n + 1
+}
+
+pub struct CShake128 { priv sponge: signet.hash.KeccakSponge }
+// SP 800-185 §3.3: bytepad(encode_string(N) || encode_string(S), rate).
+@overflow(wrap)
+pub fn CShake128.new(func_name: [u8], custom: [u8]) -> CShake128 {
+    if func_name.len() == 0 && custom.len() == 0 { return CShake128 { sponge: signet.hash.KeccakSponge.new128(0x1fu8) } }
+    let sponge = signet.hash.KeccakSponge.new128(0x04u8)
+    let enc: [u8; 9] = [0u8; 9]
+    let n = left_encode(168u64, mut enc)
+    sponge.update(enc[0..n])
+    let used = n
+    n = left_encode(func_name.len() * 8, mut enc)
+    sponge.update(enc[0..n]); sponge.update(func_name)
+    used = used + n + func_name.len()
+    n = left_encode(custom.len() * 8, mut enc)
+    sponge.update(enc[0..n]); sponge.update(custom)
+    used = used + n + custom.len()
+    let zeros: [u8; 168] = [0u8; 168]
+    let padding = (168 - (used % 168)) % 168
+    sponge.update(zeros[0..padding])
+    CShake128 { sponge }
+}
+pub fn CShake128.update(mut x: CShake128, data: [u8]) { x.sponge.update(data) }
+pub fn CShake128.squeeze(mut x: CShake128, mut out: [u8]) { x.sponge.squeeze(mut out) }
+pub fn CShake128.wipe(mut x: CShake128) { x.sponge.wipe() }
+pub fn cshake128(func_name: [u8], custom: [u8], data: [u8], mut out: [u8]) { let x = CShake128.new(func_name, custom); x.update(data); x.squeeze(mut out) }
+
+pub struct CShake256 { priv sponge: signet.hash.KeccakSponge }
+// SP 800-185 §3.3: bytepad(encode_string(N) || encode_string(S), rate).
+@overflow(wrap)
+pub fn CShake256.new(func_name: [u8], custom: [u8]) -> CShake256 {
+    if func_name.len() == 0 && custom.len() == 0 { return CShake256 { sponge: signet.hash.KeccakSponge.new256(0x1fu8) } }
+    let sponge = signet.hash.KeccakSponge.new256(0x04u8)
+    let enc: [u8; 9] = [0u8; 9]
+    let n = left_encode(136u64, mut enc)
+    sponge.update(enc[0..n])
+    let used = n
+    n = left_encode(func_name.len() * 8, mut enc)
+    sponge.update(enc[0..n]); sponge.update(func_name)
+    used = used + n + func_name.len()
+    n = left_encode(custom.len() * 8, mut enc)
+    sponge.update(enc[0..n]); sponge.update(custom)
+    used = used + n + custom.len()
+    let zeros: [u8; 136] = [0u8; 136]
+    let padding = (136 - (used % 136)) % 136
+    sponge.update(zeros[0..padding])
+    CShake256 { sponge }
+}
+pub fn CShake256.update(mut x: CShake256, data: [u8]) { x.sponge.update(data) }
+pub fn CShake256.squeeze(mut x: CShake256, mut out: [u8]) { x.sponge.squeeze(mut out) }
+pub fn CShake256.wipe(mut x: CShake256) { x.sponge.wipe() }
+pub fn cshake256(func_name: [u8], custom: [u8], data: [u8], mut out: [u8]) { let x = CShake256.new(func_name, custom); x.update(data); x.squeeze(mut out) }

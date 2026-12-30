@@ -1,0 +1,1172 @@
+namespace signet.hpke
+
+priv const HPKE_VERSION_LABEL: [u8; 7] = b"HPKE-v1"
+priv const HPKE_LABEL_STACK_CAP: u64 = 512u64
+
+/// RFC 9180 §7.1 Key Encapsulation Mechanism (KEM) identifiers.
+@derive(Copy, Eq, Show)
+pub enum Kem {
+    DhkemP256HkdfSha256
+    DhkemP384HkdfSha384
+    DhkemX25519HkdfSha256
+}
+
+pub fn Kem.id(kem: Kem) -> u16 {
+    match kem {
+        .DhkemP256HkdfSha256 => 0x0010u16
+        .DhkemP384HkdfSha384 => 0x0011u16
+        .DhkemX25519HkdfSha256 => 0x0020u16
+    }
+}
+
+pub fn Kem.from_id(id: u16) -> Option<Kem> {
+    if id == 0x0010u16 { return .Some(.DhkemP256HkdfSha256) }
+    if id == 0x0011u16 { return .Some(.DhkemP384HkdfSha384) }
+    if id == 0x0020u16 { return .Some(.DhkemX25519HkdfSha256) }
+    .None
+}
+
+pub fn Kem.n_secret(kem: Kem) -> u64 {
+    match kem {
+        .DhkemP256HkdfSha256 => 32u64
+        .DhkemP384HkdfSha384 => 48u64
+        .DhkemX25519HkdfSha256 => 32u64
+    }
+}
+
+pub fn Kem.n_enc(kem: Kem) -> u64 {
+    match kem {
+        .DhkemP256HkdfSha256 => 65u64
+        .DhkemP384HkdfSha384 => 97u64
+        .DhkemX25519HkdfSha256 => 32u64
+    }
+}
+
+pub fn Kem.n_pk(kem: Kem) -> u64 {
+    match kem {
+        .DhkemP256HkdfSha256 => 65u64
+        .DhkemP384HkdfSha384 => 97u64
+        .DhkemX25519HkdfSha256 => 32u64
+    }
+}
+
+pub fn Kem.n_sk(kem: Kem) -> u64 {
+    match kem {
+        .DhkemP256HkdfSha256 => 32u64
+        .DhkemP384HkdfSha384 => 48u64
+        .DhkemX25519HkdfSha256 => 32u64
+    }
+}
+
+pub fn Kem.kdf(kem: Kem) -> Kdf {
+    match kem {
+        .DhkemP256HkdfSha256 => .HkdfSha256
+        .DhkemP384HkdfSha384 => .HkdfSha384
+        .DhkemX25519HkdfSha256 => .HkdfSha256
+    }
+}
+
+/// RFC 9180 §7.2 Key Derivation Function (KDF) identifiers.
+@derive(Copy, Eq, Show)
+pub enum Kdf {
+    HkdfSha256
+    HkdfSha384
+    HkdfSha512
+}
+
+pub fn Kdf.id(kdf: Kdf) -> u16 {
+    match kdf {
+        .HkdfSha256 => 0x0001u16
+        .HkdfSha384 => 0x0002u16
+        .HkdfSha512 => 0x0003u16
+    }
+}
+
+pub fn Kdf.from_id(id: u16) -> Option<Kdf> {
+    if id == 0x0001u16 { return .Some(.HkdfSha256) }
+    if id == 0x0002u16 { return .Some(.HkdfSha384) }
+    if id == 0x0003u16 { return .Some(.HkdfSha512) }
+    .None
+}
+
+pub fn Kdf.n_h(kdf: Kdf) -> u64 {
+    match kdf {
+        .HkdfSha256 => 32u64
+        .HkdfSha384 => 48u64
+        .HkdfSha512 => 64u64
+    }
+}
+
+/// RFC 9180 §7.3 AEAD identifiers.
+@derive(Copy, Eq, Show)
+pub enum Aead {
+    Aes128Gcm
+    Aes256Gcm
+    ChaCha20Poly1305
+    ExportOnly
+}
+
+pub fn Aead.id(aead: Aead) -> u16 {
+    match aead {
+        .Aes128Gcm => 0x0001u16
+        .Aes256Gcm => 0x0002u16
+        .ChaCha20Poly1305 => 0x0003u16
+        .ExportOnly => 0xffffu16
+    }
+}
+
+pub fn Aead.from_id(id: u16) -> Option<Aead> {
+    if id == 0x0001u16 { return .Some(.Aes128Gcm) }
+    if id == 0x0002u16 { return .Some(.Aes256Gcm) }
+    if id == 0x0003u16 { return .Some(.ChaCha20Poly1305) }
+    if id == 0xffffu16 { return .Some(.ExportOnly) }
+    .None
+}
+
+pub fn Aead.n_k(aead: Aead) -> u64 {
+    match aead {
+        .Aes128Gcm => 16u64
+        .Aes256Gcm => 32u64
+        .ChaCha20Poly1305 => 32u64
+        .ExportOnly => 0u64
+    }
+}
+
+pub fn Aead.n_n(aead: Aead) -> u64 {
+    match aead {
+        .Aes128Gcm => 12u64
+        .Aes256Gcm => 12u64
+        .ChaCha20Poly1305 => 12u64
+        .ExportOnly => 0u64
+    }
+}
+
+pub fn Aead.n_t(aead: Aead) -> u64 {
+    match aead {
+        .Aes128Gcm => 16u64
+        .Aes256Gcm => 16u64
+        .ChaCha20Poly1305 => 16u64
+        .ExportOnly => 0u64
+    }
+}
+
+/// RFC 9180 §5 Table 1 HPKE mode identifiers.
+@derive(Copy, Eq, Show)
+pub enum Mode {
+    Base
+    Psk
+    Auth
+    AuthPsk
+}
+
+pub fn Mode.id(mode: Mode) -> u8 {
+    match mode {
+        .Base => 0x00u8
+        .Psk => 0x01u8
+        .Auth => 0x02u8
+        .AuthPsk => 0x03u8
+    }
+}
+
+pub fn Mode.from_id(id: u8) -> Option<Mode> {
+    if id == 0x00u8 { return .Some(.Base) }
+    if id == 0x01u8 { return .Some(.Psk) }
+    if id == 0x02u8 { return .Some(.Auth) }
+    if id == 0x03u8 { return .Some(.AuthPsk) }
+    .None
+}
+
+/// RFC 9180 HPKE ciphersuite triple `(KEM, KDF, AEAD)`.
+@derive(Copy, Eq, Show)
+pub struct Suite {
+    pub kem: Kem
+    pub kdf: Kdf
+    pub aead: Aead
+}
+
+pub fn Suite.new(kem: Kem, kdf: Kdf, aead: Aead) -> Suite {
+    Suite { kem, kdf, aead }
+}
+
+pub fn Suite.from_ids(kem_id: u16, kdf_id: u16, aead_id: u16) -> Option<Suite> {
+    let kem = match Kem.from_id(kem_id) {
+        .Some(v) => v
+        .None => return .None
+    }
+    let kdf = match Kdf.from_id(kdf_id) {
+        .Some(v) => v
+        .None => return .None
+    }
+    let aead = match Aead.from_id(aead_id) {
+        .Some(v) => v
+        .None => return .None
+    }
+    .Some(Suite { kem, kdf, aead })
+}
+
+/// Stateful sender HPKE context (RFC 9180 §5.2).
+pub struct SenderContext {
+    priv suite: Suite
+    priv key: [u8; 32]
+    priv base_nonce: [u8; 12]
+    priv exporter_secret: [u8; 64]
+    priv seq: u64
+}
+
+/// Stateful recipient HPKE context (RFC 9180 §5.2).
+pub struct RecipientContext {
+    priv suite: Suite
+    priv key: [u8; 32]
+    priv base_nonce: [u8; 12]
+    priv exporter_secret: [u8; 64]
+    priv seq: u64
+}
+
+@inline(always)
+priv fn hpke_kem_suite_id(kem: Kem) -> [u8; 5] {
+    let out = [0u8; 5]
+    out[0] = 'K'
+    out[1] = 'E'
+    out[2] = 'M'
+    std.bytes.store_u16_be_slice(mut out, 3u64, kem.id())
+    out
+}
+
+@inline(always)
+priv fn hpke_ciphersuite_id(suite: Suite) -> [u8; 10] {
+    let out = [0u8; 10]
+    out[0] = 'H'
+    out[1] = 'P'
+    out[2] = 'K'
+    out[3] = 'E'
+    std.bytes.store_u16_be_slice(mut out, 4u64, suite.kem.id())
+    std.bytes.store_u16_be_slice(mut out, 6u64, suite.kdf.id())
+    std.bytes.store_u16_be_slice(mut out, 8u64, suite.aead.id())
+    out
+}
+
+priv fn hpke_extract_raw(kdf: Kdf, salt: [u8], labeled_ikm: [u8], mut prk_out: [u8]) {
+    match kdf {
+        .HkdfSha256 => {
+            let prk = signet.kdf.hkdf_extract_sha256(salt, labeled_ikm)
+            for i in 0..32u64 { prk_out[i] = prk[i] }
+            signet.wipe(mut prk)
+        }
+        .HkdfSha384 => {
+            let prk = signet.kdf.hkdf_extract_sha384(salt, labeled_ikm)
+            for i in 0..48u64 { prk_out[i] = prk[i] }
+            signet.wipe(mut prk)
+        }
+        .HkdfSha512 => {
+            let prk = signet.kdf.hkdf_extract_sha512(salt, labeled_ikm)
+            for i in 0..64u64 { prk_out[i] = prk[i] }
+            signet.wipe(mut prk)
+        }
+    }
+}
+
+priv fn hpke_expand_raw(kdf: Kdf, prk: [u8], labeled_info: [u8], mut okm: [u8]) -> () fails { signet.Error } {
+    match kdf {
+        .HkdfSha256 => signet.kdf.hkdf_expand_sha256(prk, labeled_info, mut okm)?
+        .HkdfSha384 => signet.kdf.hkdf_expand_sha384(prk, labeled_info, mut okm)?
+        .HkdfSha512 => signet.kdf.hkdf_expand_sha512(prk, labeled_info, mut okm)?
+    }
+}
+
+/// RFC 9180 §4 `LabeledExtract(salt, label, ikm)`.
+priv fn hpke_labeled_extract(kdf: Kdf, suite_id: [u8], salt: [u8], label: [u8], ikm: [u8], mut prk_out: [u8]) -> () fails { signet.Error } {
+    let prefix_len = 7u64 + suite_id.len() + label.len()
+    if ikm.len() > std.u64.MAX - prefix_len { fail signet.Error.LimitExceeded }
+    let total = prefix_len + ikm.len()
+    if total <= HPKE_LABEL_STACK_CAP {
+        let buf_stack = [0u8; 512]
+        let pos = 0u64
+        for i in 0..7u64 { buf_stack[pos + i] = HPKE_VERSION_LABEL[i] }
+        pos += 7u64
+        for i in 0..suite_id.len() { buf_stack[pos + i] = suite_id[i] }
+        pos += suite_id.len()
+        for i in 0..label.len() { buf_stack[pos + i] = label[i] }
+        pos += label.len()
+        for i in 0..ikm.len() { buf_stack[pos + i] = ikm[i] }
+        hpke_extract_raw(kdf, salt, buf_stack[0..total], mut prk_out)
+        signet.wipe(mut buf_stack)
+    } else {
+        let buf_heap: Vec<u8> = Vec.with_capacity(total)
+        for i in 0..7u64 { buf_heap.push(HPKE_VERSION_LABEL[i]) }
+        for i in 0..suite_id.len() { buf_heap.push(suite_id[i]) }
+        for i in 0..label.len() { buf_heap.push(label[i]) }
+        for i in 0..ikm.len() { buf_heap.push(ikm[i]) }
+        hpke_extract_raw(kdf, salt, buf_heap.view_of(), mut prk_out)
+        buf_heap.zeroize()
+        buf_heap.clear()
+    }
+}
+
+/// RFC 9180 §4 `LabeledExpand(prk, label, info, L)`.
+priv fn hpke_labeled_expand(kdf: Kdf, suite_id: [u8], prk: [u8], label: [u8], info: [u8], mut okm: [u8]) -> () fails { signet.Error } {
+    let out_len = okm.len()
+    let max_len = 255u64 * kdf.n_h()
+    if out_len > max_len || out_len > 65535u64 { fail signet.Error.LimitExceeded }
+    let prefix_len = 2u64 + 7u64 + suite_id.len() + label.len()
+    if info.len() > std.u64.MAX - prefix_len { fail signet.Error.LimitExceeded }
+    let total = prefix_len + info.len()
+    if total <= HPKE_LABEL_STACK_CAP {
+        let buf_stack = [0u8; 512]
+        std.bytes.store_u16_be_slice(mut buf_stack, 0u64, out_len.to_u16())
+        let pos = 2u64
+        for i in 0..7u64 { buf_stack[pos + i] = HPKE_VERSION_LABEL[i] }
+        pos += 7u64
+        for i in 0..suite_id.len() { buf_stack[pos + i] = suite_id[i] }
+        pos += suite_id.len()
+        for i in 0..label.len() { buf_stack[pos + i] = label[i] }
+        pos += label.len()
+        for i in 0..info.len() { buf_stack[pos + i] = info[i] }
+        let res = try hpke_expand_raw(kdf, prk, buf_stack[0..total], mut okm)
+        signet.wipe(mut buf_stack)
+        match res { .Ok(_) => (), .Err(err) => fail err }
+    } else {
+        let buf_heap: Vec<u8> = Vec.with_capacity(total)
+        buf_heap.push((out_len >> 8u64).to_u8())
+        buf_heap.push((out_len & 0xffu64).to_u8())
+        for i in 0..7u64 { buf_heap.push(HPKE_VERSION_LABEL[i]) }
+        for i in 0..suite_id.len() { buf_heap.push(suite_id[i]) }
+        for i in 0..label.len() { buf_heap.push(label[i]) }
+        for i in 0..info.len() { buf_heap.push(info[i]) }
+        let res = try hpke_expand_raw(kdf, prk, buf_heap.view_of(), mut okm)
+        buf_heap.zeroize()
+        buf_heap.clear()
+        match res { .Ok(_) => (), .Err(err) => fail err }
+    }
+}
+
+/// Computes `SerializePublicKey(pk(sk))` for `kem` into `pk_out[0..kem.n_pk()]`.
+pub fn public_key(kem: Kem, sk: [u8], mut pk_out: [u8]) -> u64 fails { signet.Error } {
+    let n_sk = kem.n_sk()
+    let n_pk = kem.n_pk()
+    if sk.len() != n_sk { fail signet.Error.InvalidKey }
+    if pk_out.len() < n_pk { fail signet.Error.BufferTooSmall { required: n_pk } }
+    match kem {
+        .DhkemX25519HkdfSha256 => {
+            let sk32 = [0u8; 32]
+            for i in 0..32u64 { sk32[i] = sk[i] }
+            let pk = signet.curve.x25519_public_key(sk32)
+            signet.wipe(mut sk32)
+            for i in 0..32u64 { pk_out[i] = pk[i] }
+            32u64
+        }
+        .DhkemP256HkdfSha256 => {
+            let sk32 = [0u8; 32]
+            for i in 0..32u64 { sk32[i] = sk[i] }
+            let res = try signet.curve.p256_public_key(sk32)
+            signet.wipe(mut sk32)
+            let pk = match res { .Ok(v) => v, .Err(err) => fail err }
+            for i in 0..65u64 { pk_out[i] = pk[i] }
+            65u64
+        }
+        .DhkemP384HkdfSha384 => {
+            let sk48 = [0u8; 48]
+            for i in 0..48u64 { sk48[i] = sk[i] }
+            let res = try signet.curve.p384_public_key(sk48)
+            signet.wipe(mut sk48)
+            let pk = match res { .Ok(v) => v, .Err(err) => fail err }
+            for i in 0..97u64 { pk_out[i] = pk[i] }
+            97u64
+        }
+    }
+}
+
+/// Deterministically derives a DHKEM key pair `(sk, pk)` from `ikm` per RFC 9180 §7.1.3.
+/// Requires `ikm.len() >= kem.n_sk()`. Returns `(n_sk, n_pk)`.
+pub fn derive_keypair(kem: Kem, ikm: [u8], mut sk_out: [u8], mut pk_out: [u8]) -> (u64, u64) fails { signet.Error } {
+    let n_sk = kem.n_sk()
+    let n_pk = kem.n_pk()
+    if ikm.len() < n_sk { fail signet.Error.InvalidKey }
+    if sk_out.len() < n_sk { fail signet.Error.BufferTooSmall { required: n_sk } }
+    if pk_out.len() < n_pk { fail signet.Error.BufferTooSmall { required: n_pk } }
+    let suite_id = hpke_kem_suite_id(kem)
+    let empty: [u8; 0] = []
+    match kem {
+        .DhkemX25519HkdfSha256 => {
+            let dkp_prk = [0u8; 32]
+            hpke_labeled_extract(.HkdfSha256, suite_id, empty, b"dkp_prk", ikm, mut dkp_prk)?
+            let sk32 = [0u8; 32]
+            let exp_res = try hpke_labeled_expand(.HkdfSha256, suite_id, dkp_prk, b"sk", empty, mut sk32)
+            signet.wipe(mut dkp_prk)
+            match exp_res { .Ok(_) => (), .Err(err) => { signet.wipe(mut sk32); fail err } }
+            let pk32 = signet.curve.x25519_public_key(sk32)
+            for i in 0..32u64 { sk_out[i] = sk32[i] }
+            for i in 0..32u64 { pk_out[i] = pk32[i] }
+            signet.wipe(mut sk32)
+            (32u64, 32u64)
+        }
+        .DhkemP256HkdfSha256 => {
+            let dkp_prk = [0u8; 32]
+            hpke_labeled_extract(.HkdfSha256, suite_id, empty, b"dkp_prk", ikm, mut dkp_prk)?
+            let cand = [0u8; 32]
+            let counter = 0u64
+            while counter < 256u64 {
+                let ctr_byte = [counter.to_u8()]
+                let exp_res = try hpke_labeled_expand(.HkdfSha256, suite_id, dkp_prk, b"candidate", ctr_byte, mut cand)
+                match exp_res {
+                    .Ok(_) => ()
+                    .Err(err) => {
+                        signet.wipe(mut cand)
+                        signet.wipe(mut dkp_prk)
+                        fail err
+                    }
+                }
+                cand[0] &= 0xffu8
+                match try signet.curve.p256_public_key(cand) {
+                    .Ok(pk65) => {
+                        for i in 0..32u64 { sk_out[i] = cand[i] }
+                        for i in 0..65u64 { pk_out[i] = pk65[i] }
+                        signet.wipe(mut cand)
+                        signet.wipe(mut dkp_prk)
+                        return (32u64, 65u64)
+                    }
+                    .Err(_) => {
+                        counter += 1u64
+                    }
+                }
+            }
+            signet.wipe(mut cand)
+            signet.wipe(mut dkp_prk)
+            fail signet.Error.LimitExceeded
+        }
+        .DhkemP384HkdfSha384 => {
+            let dkp_prk = [0u8; 48]
+            hpke_labeled_extract(.HkdfSha384, suite_id, empty, b"dkp_prk", ikm, mut dkp_prk)?
+            let cand = [0u8; 48]
+            let counter = 0u64
+            while counter < 256u64 {
+                let ctr_byte = [counter.to_u8()]
+                let exp_res = try hpke_labeled_expand(.HkdfSha384, suite_id, dkp_prk, b"candidate", ctr_byte, mut cand)
+                match exp_res {
+                    .Ok(_) => ()
+                    .Err(err) => {
+                        signet.wipe(mut cand)
+                        signet.wipe(mut dkp_prk)
+                        fail err
+                    }
+                }
+                cand[0] &= 0xffu8
+                match try signet.curve.p384_public_key(cand) {
+                    .Ok(pk97) => {
+                        for i in 0..48u64 { sk_out[i] = cand[i] }
+                        for i in 0..97u64 { pk_out[i] = pk97[i] }
+                        signet.wipe(mut cand)
+                        signet.wipe(mut dkp_prk)
+                        return (48u64, 97u64)
+                    }
+                    .Err(_) => {
+                        counter += 1u64
+                    }
+                }
+            }
+            signet.wipe(mut cand)
+            signet.wipe(mut dkp_prk)
+            fail signet.Error.LimitExceeded
+        }
+    }
+}
+
+/// Validates public-key length strictly (`kem.n_pk()` — uncompressed SEC1 for NIST curves) and computes `DH(sk, pk)`.
+priv fn hpke_dh(kem: Kem, sk: [u8], pk: [u8], mut dh_out: [u8]) -> u64 fails { signet.Error } {
+    if sk.len() != kem.n_sk() || pk.len() != kem.n_pk() { fail signet.Error.InvalidKey }
+    match kem {
+        .DhkemX25519HkdfSha256 => {
+            let sk32 = [0u8; 32]
+            let pk32 = [0u8; 32]
+            for i in 0..32u64 {
+                sk32[i] = sk[i]
+                pk32[i] = pk[i]
+            }
+            let res = try signet.curve.x25519(sk32, pk32)
+            signet.wipe(mut sk32)
+            let shared = match res { .Ok(v) => v, .Err(err) => fail err }
+            for i in 0..32u64 { dh_out[i] = shared[i] }
+            signet.wipe(mut shared)
+            32u64
+        }
+        .DhkemP256HkdfSha256 => {
+            let sk32 = [0u8; 32]
+            for i in 0..32u64 { sk32[i] = sk[i] }
+            let res = try signet.curve.p256_ecdh(sk32, pk)
+            signet.wipe(mut sk32)
+            let shared = match res { .Ok(v) => v, .Err(err) => fail err }
+            for i in 0..32u64 { dh_out[i] = shared[i] }
+            signet.wipe(mut shared)
+            32u64
+        }
+        .DhkemP384HkdfSha384 => {
+            let sk48 = [0u8; 48]
+            for i in 0..48u64 { sk48[i] = sk[i] }
+            let res = try signet.curve.p384_ecdh(sk48, pk)
+            signet.wipe(mut sk48)
+            let shared = match res { .Ok(v) => v, .Err(err) => fail err }
+            for i in 0..48u64 { dh_out[i] = shared[i] }
+            signet.wipe(mut shared)
+            48u64
+        }
+    }
+}
+
+/// RFC 9180 §4.1 `ExtractAndExpand(dh, kem_context)`.
+priv fn hpke_extract_and_expand(kem: Kem, dh: [u8], kem_context: [u8], mut shared_secret_out: [u8]) -> u64 fails { signet.Error } {
+    let n_secret = kem.n_secret()
+    if shared_secret_out.len() < n_secret { fail signet.Error.BufferTooSmall { required: n_secret } }
+    let kem_kdf = kem.kdf()
+    let n_h = kem_kdf.n_h()
+    let suite_id = hpke_kem_suite_id(kem)
+    let empty: [u8; 0] = []
+    let eae_prk = [0u8; 64]
+    hpke_labeled_extract(kem_kdf, suite_id, empty, b"eae_prk", dh, mut eae_prk[0..n_h])?
+    let res = try hpke_labeled_expand(kem_kdf, suite_id, eae_prk[0..n_h], b"shared_secret", kem_context, mut shared_secret_out[0..n_secret])
+    signet.wipe(mut eae_prk)
+    match res {
+        .Ok(_) => n_secret
+        .Err(err) => {
+            signet.wipe(mut shared_secret_out[0..n_secret])
+            fail err
+        }
+    }
+}
+
+/// DHKEM `Encap` using an explicit ephemeral `(sk_e, pk_e)` key pair (RFC 9180 §4.1).
+/// Verifies `pk(sk_e) == pk_e` and `pk_r.len() == kem.n_pk()`. Returns `(n_secret, n_enc)`.
+pub fn encap_with_keypair(kem: Kem, pk_r: [u8], sk_e: [u8], pk_e: [u8], mut shared_secret_out: [u8], mut enc_out: [u8]) -> (u64, u64) fails { signet.Error } {
+    let n_secret = kem.n_secret()
+    let n_enc = kem.n_enc()
+    let n_pk = kem.n_pk()
+    if pk_r.len() != n_pk || pk_e.len() != n_pk || sk_e.len() != kem.n_sk() { fail signet.Error.InvalidKey }
+    if shared_secret_out.len() < n_secret { fail signet.Error.BufferTooSmall { required: n_secret } }
+    if enc_out.len() < n_enc { fail signet.Error.BufferTooSmall { required: n_enc } }
+
+    let derived_pk_e = [0u8; 97]
+    let _ = public_key(kem, sk_e, mut derived_pk_e[0..n_pk])?
+    if !signet.ct.eq(derived_pk_e[0..n_pk], pk_e) { fail signet.Error.InvalidKey }
+
+    let dh = [0u8; 48]
+    let n_dh = hpke_dh(kem, sk_e, pk_r, mut dh)?
+
+    let kem_context = [0u8; 194]
+    for i in 0..n_pk {
+        kem_context[i] = pk_e[i]
+        kem_context[n_pk + i] = pk_r[i]
+    }
+    let res = try hpke_extract_and_expand(kem, dh[0..n_dh], kem_context[0..(2u64 * n_pk)], mut shared_secret_out)
+    signet.wipe(mut dh)
+    match res {
+        .Ok(_) => {
+            for i in 0..n_enc { enc_out[i] = pk_e[i] }
+            (n_secret, n_enc)
+        }
+        .Err(err) => fail err
+    }
+}
+
+/// DHKEM deterministic `Encap` deriving `(sk_e, pk_e)` from `ikm_e` via `derive_keypair` (RFC 9180 §4.1 & §7.1.3).
+/// Returns `(n_secret, n_enc)`.
+pub fn encap(kem: Kem, pk_r: [u8], ikm_e: [u8], mut shared_secret_out: [u8], mut enc_out: [u8]) -> (u64, u64) fails { signet.Error } {
+    let n_secret = kem.n_secret()
+    let n_enc = kem.n_enc()
+    let n_sk = kem.n_sk()
+    let n_pk = kem.n_pk()
+    if pk_r.len() != n_pk { fail signet.Error.InvalidKey }
+    if shared_secret_out.len() < n_secret { fail signet.Error.BufferTooSmall { required: n_secret } }
+    if enc_out.len() < n_enc { fail signet.Error.BufferTooSmall { required: n_enc } }
+
+    let sk_e = [0u8; 48]
+    let pk_e = [0u8; 97]
+    let _ = derive_keypair(kem, ikm_e, mut sk_e[0..n_sk], mut pk_e[0..n_pk])?
+
+    let dh = [0u8; 48]
+    let dh_res = try hpke_dh(kem, sk_e[0..n_sk], pk_r, mut dh)
+    signet.wipe(mut sk_e)
+    let n_dh = match dh_res { .Ok(v) => v, .Err(err) => fail err }
+
+    let kem_context = [0u8; 194]
+    for i in 0..n_pk {
+        kem_context[i] = pk_e[i]
+        kem_context[n_pk + i] = pk_r[i]
+    }
+    let res = try hpke_extract_and_expand(kem, dh[0..n_dh], kem_context[0..(2u64 * n_pk)], mut shared_secret_out)
+    signet.wipe(mut dh)
+    match res {
+        .Ok(_) => {
+            for i in 0..n_enc { enc_out[i] = pk_e[i] }
+            (n_secret, n_enc)
+        }
+        .Err(err) => fail err
+    }
+}
+
+/// DHKEM `Decap` recovering the shared secret from `enc` and `sk_r` (RFC 9180 §4.1).
+pub fn decap(kem: Kem, enc: [u8], sk_r: [u8], mut shared_secret_out: [u8]) -> u64 fails { signet.Error } {
+    let n_secret = kem.n_secret()
+    let n_enc = kem.n_enc()
+    let n_pk = kem.n_pk()
+    if enc.len() != n_enc || sk_r.len() != kem.n_sk() { fail signet.Error.InvalidKey }
+    if shared_secret_out.len() < n_secret { fail signet.Error.BufferTooSmall { required: n_secret } }
+
+    let pk_r = [0u8; 97]
+    let _ = public_key(kem, sk_r, mut pk_r[0..n_pk])?
+
+    let dh = [0u8; 48]
+    let n_dh = hpke_dh(kem, sk_r, enc, mut dh)?
+
+    let kem_context = [0u8; 194]
+    for i in 0..n_pk {
+        kem_context[i] = enc[i]
+        kem_context[n_pk + i] = pk_r[i]
+    }
+    let res = try hpke_extract_and_expand(kem, dh[0..n_dh], kem_context[0..(2u64 * n_pk)], mut shared_secret_out)
+    signet.wipe(mut dh)
+    match res { .Ok(n) => n, .Err(err) => fail err }
+}
+
+/// DHKEM `AuthEncap` using an explicit ephemeral `(sk_e, pk_e)` key pair and sender static key `sk_s` (RFC 9180 §4.1).
+/// Returns `(n_secret, n_enc)`.
+pub fn auth_encap_with_keypair(kem: Kem, pk_r: [u8], sk_s: [u8], sk_e: [u8], pk_e: [u8], mut shared_secret_out: [u8], mut enc_out: [u8]) -> (u64, u64) fails { signet.Error } {
+    let n_secret = kem.n_secret()
+    let n_enc = kem.n_enc()
+    let n_pk = kem.n_pk()
+    let n_sk = kem.n_sk()
+    if pk_r.len() != n_pk || pk_e.len() != n_pk || sk_e.len() != n_sk || sk_s.len() != n_sk { fail signet.Error.InvalidKey }
+    if shared_secret_out.len() < n_secret { fail signet.Error.BufferTooSmall { required: n_secret } }
+    if enc_out.len() < n_enc { fail signet.Error.BufferTooSmall { required: n_enc } }
+
+    let derived_pk_e = [0u8; 97]
+    let _ = public_key(kem, sk_e, mut derived_pk_e[0..n_pk])?
+    if !signet.ct.eq(derived_pk_e[0..n_pk], pk_e) { fail signet.Error.InvalidKey }
+
+    let pk_s = [0u8; 97]
+    let _ = public_key(kem, sk_s, mut pk_s[0..n_pk])?
+
+    let dh = [0u8; 96]
+    let n_dh1 = hpke_dh(kem, sk_e, pk_r, mut dh[0..48])?
+    let dh2_res = try hpke_dh(kem, sk_s, pk_r, mut dh[n_dh1..(2u64 * n_dh1)])
+    let n_dh2 = match dh2_res {
+        .Ok(v) => v
+        .Err(err) => {
+            signet.wipe(mut dh)
+            fail err
+        }
+    }
+
+    let kem_context = [0u8; 291]
+    for i in 0..n_pk {
+        kem_context[i] = pk_e[i]
+        kem_context[n_pk + i] = pk_r[i]
+        kem_context[2u64 * n_pk + i] = pk_s[i]
+    }
+    let res = try hpke_extract_and_expand(kem, dh[0..(n_dh1 + n_dh2)], kem_context[0..(3u64 * n_pk)], mut shared_secret_out)
+    signet.wipe(mut dh)
+    match res {
+        .Ok(_) => {
+            for i in 0..n_enc { enc_out[i] = pk_e[i] }
+            (n_secret, n_enc)
+        }
+        .Err(err) => fail err
+    }
+}
+
+/// DHKEM deterministic `AuthEncap` deriving `(sk_e, pk_e)` from `ikm_e` and authenticating with `sk_s` (RFC 9180 §4.1).
+/// Returns `(n_secret, n_enc)`.
+pub fn auth_encap(kem: Kem, pk_r: [u8], sk_s: [u8], ikm_e: [u8], mut shared_secret_out: [u8], mut enc_out: [u8]) -> (u64, u64) fails { signet.Error } {
+    let n_secret = kem.n_secret()
+    let n_enc = kem.n_enc()
+    let n_pk = kem.n_pk()
+    let n_sk = kem.n_sk()
+    if pk_r.len() != n_pk || sk_s.len() != n_sk { fail signet.Error.InvalidKey }
+    if shared_secret_out.len() < n_secret { fail signet.Error.BufferTooSmall { required: n_secret } }
+    if enc_out.len() < n_enc { fail signet.Error.BufferTooSmall { required: n_enc } }
+
+    let pk_s = [0u8; 97]
+    let _ = public_key(kem, sk_s, mut pk_s[0..n_pk])?
+
+    let sk_e = [0u8; 48]
+    let pk_e = [0u8; 97]
+    let _ = derive_keypair(kem, ikm_e, mut sk_e[0..n_sk], mut pk_e[0..n_pk])?
+
+    let dh = [0u8; 96]
+    let dh1_res = try hpke_dh(kem, sk_e[0..n_sk], pk_r, mut dh[0..48])
+    signet.wipe(mut sk_e)
+    let n_dh1 = match dh1_res { .Ok(v) => v, .Err(err) => fail err }
+
+    let dh2_res = try hpke_dh(kem, sk_s, pk_r, mut dh[n_dh1..(2u64 * n_dh1)])
+    let n_dh2 = match dh2_res {
+        .Ok(v) => v
+        .Err(err) => {
+            signet.wipe(mut dh)
+            fail err
+        }
+    }
+
+    let kem_context = [0u8; 291]
+    for i in 0..n_pk {
+        kem_context[i] = pk_e[i]
+        kem_context[n_pk + i] = pk_r[i]
+        kem_context[2u64 * n_pk + i] = pk_s[i]
+    }
+    let res = try hpke_extract_and_expand(kem, dh[0..(n_dh1 + n_dh2)], kem_context[0..(3u64 * n_pk)], mut shared_secret_out)
+    signet.wipe(mut dh)
+    match res {
+        .Ok(_) => {
+            for i in 0..n_enc { enc_out[i] = pk_e[i] }
+            (n_secret, n_enc)
+        }
+        .Err(err) => fail err
+    }
+}
+
+/// DHKEM `AuthDecap` recovering the shared secret from `enc`, `sk_r`, and sender public key `pk_s` (RFC 9180 §4.1).
+pub fn auth_decap(kem: Kem, enc: [u8], sk_r: [u8], pk_s: [u8], mut shared_secret_out: [u8]) -> u64 fails { signet.Error } {
+    let n_secret = kem.n_secret()
+    let n_enc = kem.n_enc()
+    let n_pk = kem.n_pk()
+    if enc.len() != n_enc || pk_s.len() != n_pk || sk_r.len() != kem.n_sk() { fail signet.Error.InvalidKey }
+    if shared_secret_out.len() < n_secret { fail signet.Error.BufferTooSmall { required: n_secret } }
+
+    let pk_r = [0u8; 97]
+    let _ = public_key(kem, sk_r, mut pk_r[0..n_pk])?
+
+    let dh = [0u8; 96]
+    let n_dh1 = hpke_dh(kem, sk_r, enc, mut dh[0..48])?
+    let dh2_res = try hpke_dh(kem, sk_r, pk_s, mut dh[n_dh1..(2u64 * n_dh1)])
+    let n_dh2 = match dh2_res {
+        .Ok(v) => v
+        .Err(err) => {
+            signet.wipe(mut dh)
+            fail err
+        }
+    }
+
+    let kem_context = [0u8; 291]
+    for i in 0..n_pk {
+        kem_context[i] = enc[i]
+        kem_context[n_pk + i] = pk_r[i]
+        kem_context[2u64 * n_pk + i] = pk_s[i]
+    }
+    let res = try hpke_extract_and_expand(kem, dh[0..(n_dh1 + n_dh2)], kem_context[0..(3u64 * n_pk)], mut shared_secret_out)
+    signet.wipe(mut dh)
+    match res { .Ok(n) => n, .Err(err) => fail err }
+}
+
+/// RFC 9180 §5.1 `VerifyPSKInputs(mode, psk, psk_id)`.
+priv fn hpke_verify_psk_inputs(mode: Mode, psk: [u8], psk_id: [u8]) -> () fails { signet.Error } {
+    let got_psk = psk.len() != 0u64
+    let got_psk_id = psk_id.len() != 0u64
+    if got_psk != got_psk_id { fail signet.Error.InvalidKey }
+    match mode {
+        .Base | .Auth => {
+            if got_psk { fail signet.Error.InvalidKey }
+        }
+        .Psk | .AuthPsk => {
+            if !got_psk { fail signet.Error.InvalidKey }
+        }
+    }
+}
+
+/// RFC 9180 §5.1 `KeySchedule`. Populates `(key, base_nonce, exporter_secret)`.
+priv fn hpke_key_schedule(suite: Suite, mode: Mode, shared_secret: [u8], info: [u8], psk: [u8], psk_id: [u8], mut key_out: [u8; 32], mut base_nonce_out: [u8; 12], mut exporter_secret_out: [u8; 64]) -> () fails { signet.Error } {
+    hpke_verify_psk_inputs(mode, psk, psk_id)?
+    let suite_id = hpke_ciphersuite_id(suite)
+    let n_h = suite.kdf.n_h()
+    let empty: [u8; 0] = []
+
+    // key_schedule_context = concat(mode, psk_id_hash, info_hash)
+    let ks_ctx = [0u8; 129]
+    ks_ctx[0] = mode.id()
+    hpke_labeled_extract(suite.kdf, suite_id, empty, b"psk_id_hash", psk_id, mut ks_ctx[1u64..(1u64 + n_h)])?
+    let info_res = try hpke_labeled_extract(suite.kdf, suite_id, empty, b"info_hash", info, mut ks_ctx[(1u64 + n_h)..(1u64 + 2u64 * n_h)])
+    match info_res {
+        .Ok(_) => ()
+        .Err(err) => {
+            signet.wipe(mut ks_ctx)
+            fail err
+        }
+    }
+    let ks_ctx_len = 1u64 + 2u64 * n_h
+
+    let secret = [0u8; 64]
+    let sec_res = try hpke_labeled_extract(suite.kdf, suite_id, shared_secret, b"secret", psk, mut secret[0..n_h])
+    match sec_res {
+        .Ok(_) => ()
+        .Err(err) => {
+            signet.wipe(mut ks_ctx)
+            signet.wipe(mut secret)
+            fail err
+        }
+    }
+
+    if suite.aead != .ExportOnly {
+        let n_k = suite.aead.n_k()
+        let key_res = try hpke_labeled_expand(suite.kdf, suite_id, secret[0..n_h], b"key", ks_ctx[0..ks_ctx_len], mut key_out[0..n_k])
+        match key_res {
+            .Ok(_) => ()
+            .Err(err) => {
+                signet.wipe(mut ks_ctx)
+                signet.wipe(mut secret)
+                signet.wipe(mut key_out)
+                fail err
+            }
+        }
+        let n_n = suite.aead.n_n()
+        let bn_res = try hpke_labeled_expand(suite.kdf, suite_id, secret[0..n_h], b"base_nonce", ks_ctx[0..ks_ctx_len], mut base_nonce_out[0..n_n])
+        match bn_res {
+            .Ok(_) => ()
+            .Err(err) => {
+                signet.wipe(mut ks_ctx)
+                signet.wipe(mut secret)
+                signet.wipe(mut key_out)
+                signet.wipe(mut base_nonce_out)
+                fail err
+            }
+        }
+    }
+
+    let exp_res = try hpke_labeled_expand(suite.kdf, suite_id, secret[0..n_h], b"exp", ks_ctx[0..ks_ctx_len], mut exporter_secret_out[0..n_h])
+    signet.wipe(mut ks_ctx)
+    signet.wipe(mut secret)
+    match exp_res {
+        .Ok(_) => ()
+        .Err(err) => {
+            signet.wipe(mut key_out)
+            signet.wipe(mut base_nonce_out)
+            signet.wipe(mut exporter_secret_out)
+            fail err
+        }
+    }
+}
+
+priv fn hpke_make_sender(suite: Suite, mode: Mode, shared_secret: [u8], info: [u8], psk: [u8], psk_id: [u8]) -> SenderContext fails { signet.Error } {
+    let key = [0u8; 32]
+    let base_nonce = [0u8; 12]
+    let exporter_secret = [0u8; 64]
+    hpke_key_schedule(suite, mode, shared_secret, info, psk, psk_id, mut key, mut base_nonce, mut exporter_secret)?
+    SenderContext { suite, key, base_nonce, exporter_secret, seq: 0u64 }
+}
+
+priv fn hpke_make_recipient(suite: Suite, mode: Mode, shared_secret: [u8], info: [u8], psk: [u8], psk_id: [u8]) -> RecipientContext fails { signet.Error } {
+    let key = [0u8; 32]
+    let base_nonce = [0u8; 12]
+    let exporter_secret = [0u8; 64]
+    hpke_key_schedule(suite, mode, shared_secret, info, psk, psk_id, mut key, mut base_nonce, mut exporter_secret)?
+    RecipientContext { suite, key, base_nonce, exporter_secret, seq: 0u64 }
+}
+
+/// RFC 9180 §5.1.1 `SetupBaseS` using deterministic ephemeral `ikm_e`.
+pub fn setup_base_sender(suite: Suite, pk_r: [u8], info: [u8], ikm_e: [u8], mut enc_out: [u8]) -> (SenderContext, u64) fails { signet.Error } {
+    let shared_secret = [0u8; 64]
+    let (n_ss, n_enc) = encap(suite.kem, pk_r, ikm_e, mut shared_secret, mut enc_out)?
+    let empty: [u8; 0] = []
+    let res = try hpke_make_sender(suite, .Base, shared_secret[0..n_ss], info, empty, empty)
+    signet.wipe(mut shared_secret)
+    match res { .Ok(ctx) => (ctx, n_enc), .Err(err) => fail err }
+}
+
+/// RFC 9180 §5.1.1 `SetupBaseS` using an explicit ephemeral `(sk_e, pk_e)` key pair.
+pub fn setup_base_sender_with_keypair(suite: Suite, pk_r: [u8], info: [u8], sk_e: [u8], pk_e: [u8], mut enc_out: [u8]) -> (SenderContext, u64) fails { signet.Error } {
+    let shared_secret = [0u8; 64]
+    let (n_ss, n_enc) = encap_with_keypair(suite.kem, pk_r, sk_e, pk_e, mut shared_secret, mut enc_out)?
+    let empty: [u8; 0] = []
+    let res = try hpke_make_sender(suite, .Base, shared_secret[0..n_ss], info, empty, empty)
+    signet.wipe(mut shared_secret)
+    match res { .Ok(ctx) => (ctx, n_enc), .Err(err) => fail err }
+}
+
+/// RFC 9180 §5.1.1 `SetupBaseR`.
+pub fn setup_base_recipient(suite: Suite, enc: [u8], sk_r: [u8], info: [u8]) -> RecipientContext fails { signet.Error } {
+    let shared_secret = [0u8; 64]
+    let n_ss = decap(suite.kem, enc, sk_r, mut shared_secret)?
+    let empty: [u8; 0] = []
+    let res = try hpke_make_recipient(suite, .Base, shared_secret[0..n_ss], info, empty, empty)
+    signet.wipe(mut shared_secret)
+    match res { .Ok(ctx) => ctx, .Err(err) => fail err }
+}
+
+/// RFC 9180 §5.1.2 `SetupPSKS` using deterministic ephemeral `ikm_e`.
+pub fn setup_psk_sender(suite: Suite, pk_r: [u8], info: [u8], psk: [u8], psk_id: [u8], ikm_e: [u8], mut enc_out: [u8]) -> (SenderContext, u64) fails { signet.Error } {
+    hpke_verify_psk_inputs(.Psk, psk, psk_id)?
+    let shared_secret = [0u8; 64]
+    let (n_ss, n_enc) = encap(suite.kem, pk_r, ikm_e, mut shared_secret, mut enc_out)?
+    let res = try hpke_make_sender(suite, .Psk, shared_secret[0..n_ss], info, psk, psk_id)
+    signet.wipe(mut shared_secret)
+    match res { .Ok(ctx) => (ctx, n_enc), .Err(err) => fail err }
+}
+
+/// RFC 9180 §5.1.2 `SetupPSKS` using an explicit ephemeral `(sk_e, pk_e)` key pair.
+pub fn setup_psk_sender_with_keypair(suite: Suite, pk_r: [u8], info: [u8], psk: [u8], psk_id: [u8], sk_e: [u8], pk_e: [u8], mut enc_out: [u8]) -> (SenderContext, u64) fails { signet.Error } {
+    hpke_verify_psk_inputs(.Psk, psk, psk_id)?
+    let shared_secret = [0u8; 64]
+    let (n_ss, n_enc) = encap_with_keypair(suite.kem, pk_r, sk_e, pk_e, mut shared_secret, mut enc_out)?
+    let res = try hpke_make_sender(suite, .Psk, shared_secret[0..n_ss], info, psk, psk_id)
+    signet.wipe(mut shared_secret)
+    match res { .Ok(ctx) => (ctx, n_enc), .Err(err) => fail err }
+}
+
+/// RFC 9180 §5.1.2 `SetupPSKR`.
+pub fn setup_psk_recipient(suite: Suite, enc: [u8], sk_r: [u8], info: [u8], psk: [u8], psk_id: [u8]) -> RecipientContext fails { signet.Error } {
+    hpke_verify_psk_inputs(.Psk, psk, psk_id)?
+    let shared_secret = [0u8; 64]
+    let n_ss = decap(suite.kem, enc, sk_r, mut shared_secret)?
+    let res = try hpke_make_recipient(suite, .Psk, shared_secret[0..n_ss], info, psk, psk_id)
+    signet.wipe(mut shared_secret)
+    match res { .Ok(ctx) => ctx, .Err(err) => fail err }
+}
+
+/// RFC 9180 §5.1.3 `SetupAuthS` using deterministic ephemeral `ikm_e`.
+pub fn setup_auth_sender(suite: Suite, pk_r: [u8], info: [u8], sk_s: [u8], ikm_e: [u8], mut enc_out: [u8]) -> (SenderContext, u64) fails { signet.Error } {
+    let shared_secret = [0u8; 64]
+    let (n_ss, n_enc) = auth_encap(suite.kem, pk_r, sk_s, ikm_e, mut shared_secret, mut enc_out)?
+    let empty: [u8; 0] = []
+    let res = try hpke_make_sender(suite, .Auth, shared_secret[0..n_ss], info, empty, empty)
+    signet.wipe(mut shared_secret)
+    match res { .Ok(ctx) => (ctx, n_enc), .Err(err) => fail err }
+}
+
+/// RFC 9180 §5.1.3 `SetupAuthS` using an explicit ephemeral `(sk_e, pk_e)` key pair.
+pub fn setup_auth_sender_with_keypair(suite: Suite, pk_r: [u8], info: [u8], sk_s: [u8], sk_e: [u8], pk_e: [u8], mut enc_out: [u8]) -> (SenderContext, u64) fails { signet.Error } {
+    let shared_secret = [0u8; 64]
+    let (n_ss, n_enc) = auth_encap_with_keypair(suite.kem, pk_r, sk_s, sk_e, pk_e, mut shared_secret, mut enc_out)?
+    let empty: [u8; 0] = []
+    let res = try hpke_make_sender(suite, .Auth, shared_secret[0..n_ss], info, empty, empty)
+    signet.wipe(mut shared_secret)
+    match res { .Ok(ctx) => (ctx, n_enc), .Err(err) => fail err }
+}
+
+/// RFC 9180 §5.1.3 `SetupAuthR`.
+pub fn setup_auth_recipient(suite: Suite, enc: [u8], sk_r: [u8], info: [u8], pk_s: [u8]) -> RecipientContext fails { signet.Error } {
+    let shared_secret = [0u8; 64]
+    let n_ss = auth_decap(suite.kem, enc, sk_r, pk_s, mut shared_secret)?
+    let empty: [u8; 0] = []
+    let res = try hpke_make_recipient(suite, .Auth, shared_secret[0..n_ss], info, empty, empty)
+    signet.wipe(mut shared_secret)
+    match res { .Ok(ctx) => ctx, .Err(err) => fail err }
+}
+
+/// RFC 9180 §5.1.4 `SetupAuthPSKS` using deterministic ephemeral `ikm_e`.
+pub fn setup_auth_psk_sender(suite: Suite, pk_r: [u8], info: [u8], psk: [u8], psk_id: [u8], sk_s: [u8], ikm_e: [u8], mut enc_out: [u8]) -> (SenderContext, u64) fails { signet.Error } {
+    hpke_verify_psk_inputs(.AuthPsk, psk, psk_id)?
+    let shared_secret = [0u8; 64]
+    let (n_ss, n_enc) = auth_encap(suite.kem, pk_r, sk_s, ikm_e, mut shared_secret, mut enc_out)?
+    let res = try hpke_make_sender(suite, .AuthPsk, shared_secret[0..n_ss], info, psk, psk_id)
+    signet.wipe(mut shared_secret)
+    match res { .Ok(ctx) => (ctx, n_enc), .Err(err) => fail err }
+}
+
+/// RFC 9180 §5.1.4 `SetupAuthPSKS` using an explicit ephemeral `(sk_e, pk_e)` key pair.
+pub fn setup_auth_psk_sender_with_keypair(suite: Suite, pk_r: [u8], info: [u8], psk: [u8], psk_id: [u8], sk_s: [u8], sk_e: [u8], pk_e: [u8], mut enc_out: [u8]) -> (SenderContext, u64) fails { signet.Error } {
+    hpke_verify_psk_inputs(.AuthPsk, psk, psk_id)?
+    let shared_secret = [0u8; 64]
+    let (n_ss, n_enc) = auth_encap_with_keypair(suite.kem, pk_r, sk_s, sk_e, pk_e, mut shared_secret, mut enc_out)?
+    let res = try hpke_make_sender(suite, .AuthPsk, shared_secret[0..n_ss], info, psk, psk_id)
+    signet.wipe(mut shared_secret)
+    match res { .Ok(ctx) => (ctx, n_enc), .Err(err) => fail err }
+}
+
+/// RFC 9180 §5.1.4 `SetupAuthPSKR`.
+pub fn setup_auth_psk_recipient(suite: Suite, enc: [u8], sk_r: [u8], info: [u8], psk: [u8], psk_id: [u8], pk_s: [u8]) -> RecipientContext fails { signet.Error } {
+    hpke_verify_psk_inputs(.AuthPsk, psk, psk_id)?
+    let shared_secret = [0u8; 64]
+    let n_ss = auth_decap(suite.kem, enc, sk_r, pk_s, mut shared_secret)?
+    let res = try hpke_make_recipient(suite, .AuthPsk, shared_secret[0..n_ss], info, psk, psk_id)
+    signet.wipe(mut shared_secret)
+    match res { .Ok(ctx) => ctx, .Err(err) => fail err }
+}
+
+@inline(always)
+priv fn hpke_compute_nonce(base_nonce: [u8; 12], seq: u64) -> [u8; 12] {
+    let seq_be = [0u8; 8]
+    std.bytes.store_u64_be_slice(mut seq_be, 0u64, seq)
+    let nonce = base_nonce
+    for i in 0..8u64 {
+        nonce[4u64 + i] ^= seq_be[i]
+    }
+    nonce
+}
+
+pub fn SenderContext.suite(ctx: SenderContext) -> Suite { ctx.suite }
+pub fn SenderContext.seq(ctx: SenderContext) -> u64 { ctx.seq }
+pub fn SenderContext.key_bytes(ctx: SenderContext) -> [u8] from { ctx } { ctx.key[0..ctx.suite.aead.n_k()] }
+pub fn SenderContext.base_nonce_bytes(ctx: SenderContext) -> [u8] from { ctx } { ctx.base_nonce[0..ctx.suite.aead.n_n()] }
+pub fn SenderContext.exporter_secret_bytes(ctx: SenderContext) -> [u8] from { ctx } { ctx.exporter_secret[0..ctx.suite.kdf.n_h()] }
+
+pub fn RecipientContext.suite(ctx: RecipientContext) -> Suite { ctx.suite }
+pub fn RecipientContext.seq(ctx: RecipientContext) -> u64 { ctx.seq }
+pub fn RecipientContext.key_bytes(ctx: RecipientContext) -> [u8] from { ctx } { ctx.key[0..ctx.suite.aead.n_k()] }
+pub fn RecipientContext.base_nonce_bytes(ctx: RecipientContext) -> [u8] from { ctx } { ctx.base_nonce[0..ctx.suite.aead.n_n()] }
+pub fn RecipientContext.exporter_secret_bytes(ctx: RecipientContext) -> [u8] from { ctx } { ctx.exporter_secret[0..ctx.suite.kdf.n_h()] }
+
+/// Encrypts `pt` with `aad` into `ct_tag_out[0..pt.len() + 16]` and increments `seq` on success (RFC 9180 §5.2).
+/// Rejects `Aead.ExportOnly` with `InvalidKey`.
+pub fn SenderContext.seal(mut ctx: SenderContext, aad: [u8], pt: [u8], mut ct_tag_out: [u8]) -> u64 fails { signet.Error } {
+    if ctx.suite.aead == .ExportOnly { fail signet.Error.InvalidKey }
+    if ctx.seq == std.u64.MAX { fail signet.Error.LimitExceeded }
+    if pt.len() > std.u64.MAX - 16u64 { fail signet.Error.LimitExceeded }
+    let pt_len = pt.len()
+    let total = pt_len + 16u64
+    if ct_tag_out.len() < total { fail signet.Error.BufferTooSmall { required: total } }
+
+    let nonce = hpke_compute_nonce(ctx.base_nonce, ctx.seq)
+    let seal_res = match ctx.suite.aead {
+        .Aes128Gcm => {
+            let key16 = [0u8; 16]
+            for i in 0..16u64 { key16[i] = ctx.key[i] }
+            let r = try signet.aead.aes128_gcm_seal(key16, nonce, aad, pt, mut ct_tag_out[0..pt_len])
+            signet.wipe(mut key16)
+            r
+        }
+        .Aes256Gcm => try signet.aead.aes256_gcm_seal(ctx.key, nonce, aad, pt, mut ct_tag_out[0..pt_len])
+        .ChaCha20Poly1305 => try signet.aead.chacha20_poly1305_seal(ctx.key, nonce, aad, pt, mut ct_tag_out[0..pt_len])
+        .ExportOnly => {
+            signet.wipe(mut nonce)
+            fail signet.Error.InvalidKey
+        }
+    }
+    signet.wipe(mut nonce)
+    let tag = match seal_res { .Ok(t) => t.to_bytes(), .Err(err) => fail err }
+    for i in 0..16u64 { ct_tag_out[pt_len + i] = tag[i] }
+    ctx.seq += 1u64
+    total
+}
+
+/// Decrypts `ct_and_tag` with `aad` into `pt_out[0..ct_and_tag.len() - 16]` (RFC 9180 §5.2).
+/// Increments `seq` ONLY when AEAD authentication succeeds; wipes `pt_out` on authentication failure.
+pub fn RecipientContext.open(mut ctx: RecipientContext, aad: [u8], ct_and_tag: [u8], mut pt_out: [u8]) -> u64 fails { signet.Error } {
+    if ctx.suite.aead == .ExportOnly { fail signet.Error.InvalidKey }
+    if ctx.seq == std.u64.MAX { fail signet.Error.LimitExceeded }
+    if ct_and_tag.len() < 16u64 {
+        signet.wipe(mut pt_out)
+        fail signet.Error.AuthFailed
+    }
+    let ct_len = ct_and_tag.len() - 16u64
+    if pt_out.len() < ct_len { fail signet.Error.BufferTooSmall { required: ct_len } }
+
+    let tag = [0u8; 16]
+    for i in 0..16u64 { tag[i] = ct_and_tag[ct_len + i] }
+    let nonce = hpke_compute_nonce(ctx.base_nonce, ctx.seq)
+    let open_res = match ctx.suite.aead {
+        .Aes128Gcm => {
+            let key16 = [0u8; 16]
+            for i in 0..16u64 { key16[i] = ctx.key[i] }
+            let r = try signet.aead.aes128_gcm_open(key16, nonce, aad, ct_and_tag[0..ct_len], tag, mut pt_out[0..ct_len])
+            signet.wipe(mut key16)
+            r
+        }
+        .Aes256Gcm => try signet.aead.aes256_gcm_open(ctx.key, nonce, aad, ct_and_tag[0..ct_len], tag, mut pt_out[0..ct_len])
+        .ChaCha20Poly1305 => try signet.aead.chacha20_poly1305_open(ctx.key, nonce, aad, ct_and_tag[0..ct_len], tag, mut pt_out[0..ct_len])
+        .ExportOnly => {
+            signet.wipe(mut nonce)
+            fail signet.Error.InvalidKey
+        }
+    }
+    signet.wipe(mut nonce)
+    match open_res {
+        .Ok(_) => {
+            ctx.seq += 1u64
+            ct_len
+        }
+        .Err(err) => {
+            signet.wipe(mut pt_out)
+            fail err
+        }
+    }
+}
+
+/// Exports a secret of length `out.len()` (`<= 255 * Nh`) from the sender context (RFC 9180 §5.3).
+pub fn SenderContext.export(ctx: SenderContext, exporter_context: [u8], mut out: [u8]) -> () fails { signet.Error } {
+    let n_h = ctx.suite.kdf.n_h()
+    if out.len() > 255u64 * n_h { fail signet.Error.LimitExceeded }
+    let suite_id = hpke_ciphersuite_id(ctx.suite)
+    hpke_labeled_expand(ctx.suite.kdf, suite_id, ctx.exporter_secret[0..n_h], b"sec", exporter_context, mut out)?
+}
+
+/// Exports a secret of length `out.len()` (`<= 255 * Nh`) from the recipient context (RFC 9180 §5.3).
+pub fn RecipientContext.export(ctx: RecipientContext, exporter_context: [u8], mut out: [u8]) -> () fails { signet.Error } {
+    let n_h = ctx.suite.kdf.n_h()
+    if out.len() > 255u64 * n_h { fail signet.Error.LimitExceeded }
+    let suite_id = hpke_ciphersuite_id(ctx.suite)
+    hpke_labeled_expand(ctx.suite.kdf, suite_id, ctx.exporter_secret[0..n_h], b"sec", exporter_context, mut out)?
+}
+
+/// Zeroizes all secret keying material inside `SenderContext`.
+pub fn SenderContext.wipe(mut ctx: SenderContext) {
+    signet.wipe(mut ctx.key)
+    signet.wipe(mut ctx.base_nonce)
+    signet.wipe(mut ctx.exporter_secret)
+    ctx.seq = 0u64
+}
+
+/// Zeroizes all secret keying material inside `RecipientContext`.
+pub fn RecipientContext.wipe(mut ctx: RecipientContext) {
+    signet.wipe(mut ctx.key)
+    signet.wipe(mut ctx.base_nonce)
+    signet.wipe(mut ctx.exporter_secret)
+    ctx.seq = 0u64
+}
+
+/// Single-shot Base-mode encryption (`SealBase`, RFC 9180 §6.1). Returns `(n_enc, ct_tag_len)`.
+pub fn seal_base(suite: Suite, pk_r: [u8], info: [u8], aad: [u8], pt: [u8], ikm_e: [u8], mut enc_out: [u8], mut ct_tag_out: [u8]) -> (u64, u64) fails { signet.Error } {
+    let (ctx, n_enc) = setup_base_sender(suite, pk_r, info, ikm_e, mut enc_out)?
+    let res = try ctx.seal(aad, pt, mut ct_tag_out)
+    ctx.wipe()
+    match res { .Ok(n_ct) => (n_enc, n_ct), .Err(err) => fail err }
+}
+
+/// Single-shot Base-mode decryption (`OpenBase`, RFC 9180 §6.1). Returns `pt_len`.
+pub fn open_base(suite: Suite, enc: [u8], sk_r: [u8], info: [u8], aad: [u8], ct_and_tag: [u8], mut pt_out: [u8]) -> u64 fails { signet.Error } {
+    let ctx = setup_base_recipient(suite, enc, sk_r, info)?
+    let res = try ctx.open(aad, ct_and_tag, mut pt_out)
+    ctx.wipe()
+    match res { .Ok(n_pt) => n_pt, .Err(err) => fail err }
+}
+
+/// Single-shot PSK-mode encryption (`SealPSK`, RFC 9180 §6.1). Returns `(n_enc, ct_tag_len)`.
+pub fn seal_psk(suite: Suite, pk_r: [u8], info: [u8], aad: [u8], pt: [u8], psk: [u8], psk_id: [u8], ikm_e: [u8], mut enc_out: [u8], mut ct_tag_out: [u8]) -> (u64, u64) fails { signet.Error } {
+    let (ctx, n_enc) = setup_psk_sender(suite, pk_r, info, psk, psk_id, ikm_e, mut enc_out)?
+    let res = try ctx.seal(aad, pt, mut ct_tag_out)
+    ctx.wipe()
+    match res { .Ok(n_ct) => (n_enc, n_ct), .Err(err) => fail err }
+}
+
+/// Single-shot PSK-mode decryption (`OpenPSK`, RFC 9180 §6.1). Returns `pt_len`.
+pub fn open_psk(suite: Suite, enc: [u8], sk_r: [u8], info: [u8], aad: [u8], ct_and_tag: [u8], psk: [u8], psk_id: [u8], mut pt_out: [u8]) -> u64 fails { signet.Error } {
+    let ctx = setup_psk_recipient(suite, enc, sk_r, info, psk, psk_id)?
+    let res = try ctx.open(aad, ct_and_tag, mut pt_out)
+    ctx.wipe()
+    match res { .Ok(n_pt) => n_pt, .Err(err) => fail err }
+}
+
+/// Single-shot Auth-mode encryption (`SealAuth`, RFC 9180 §6.1). Returns `(n_enc, ct_tag_len)`.
+pub fn seal_auth(suite: Suite, pk_r: [u8], info: [u8], aad: [u8], pt: [u8], sk_s: [u8], ikm_e: [u8], mut enc_out: [u8], mut ct_tag_out: [u8]) -> (u64, u64) fails { signet.Error } {
+    let (ctx, n_enc) = setup_auth_sender(suite, pk_r, info, sk_s, ikm_e, mut enc_out)?
+    let res = try ctx.seal(aad, pt, mut ct_tag_out)
+    ctx.wipe()
+    match res { .Ok(n_ct) => (n_enc, n_ct), .Err(err) => fail err }
+}
+
+/// Single-shot Auth-mode decryption (`OpenAuth`, RFC 9180 §6.1). Returns `pt_len`.
+pub fn open_auth(suite: Suite, enc: [u8], sk_r: [u8], info: [u8], aad: [u8], ct_and_tag: [u8], pk_s: [u8], mut pt_out: [u8]) -> u64 fails { signet.Error } {
+    let ctx = setup_auth_recipient(suite, enc, sk_r, info, pk_s)?
+    let res = try ctx.open(aad, ct_and_tag, mut pt_out)
+    ctx.wipe()
+    match res { .Ok(n_pt) => n_pt, .Err(err) => fail err }
+}
+
+/// Single-shot AuthPSK-mode encryption (`SealAuthPSK`, RFC 9180 §6.1). Returns `(n_enc, ct_tag_len)`.
+pub fn seal_auth_psk(suite: Suite, pk_r: [u8], info: [u8], aad: [u8], pt: [u8], psk: [u8], psk_id: [u8], sk_s: [u8], ikm_e: [u8], mut enc_out: [u8], mut ct_tag_out: [u8]) -> (u64, u64) fails { signet.Error } {
+    let (ctx, n_enc) = setup_auth_psk_sender(suite, pk_r, info, psk, psk_id, sk_s, ikm_e, mut enc_out)?
+    let res = try ctx.seal(aad, pt, mut ct_tag_out)
+    ctx.wipe()
+    match res { .Ok(n_ct) => (n_enc, n_ct), .Err(err) => fail err }
+}
+
+/// Single-shot AuthPSK-mode decryption (`OpenAuthPSK`, RFC 9180 §6.1). Returns `pt_len`.
+pub fn open_auth_psk(suite: Suite, enc: [u8], sk_r: [u8], info: [u8], aad: [u8], ct_and_tag: [u8], psk: [u8], psk_id: [u8], pk_s: [u8], mut pt_out: [u8]) -> u64 fails { signet.Error } {
+    let ctx = setup_auth_psk_recipient(suite, enc, sk_r, info, psk, psk_id, pk_s)?
+    let res = try ctx.open(aad, ct_and_tag, mut pt_out)
+    ctx.wipe()
+    match res { .Ok(n_pt) => n_pt, .Err(err) => fail err }
+}

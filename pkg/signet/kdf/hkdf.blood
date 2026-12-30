@@ -1,0 +1,107 @@
+namespace signet.kdf
+
+pub fn hkdf_extract_sha256(salt: [u8], ikm: [u8]) -> [u8; 32] {
+    let zeros = [0u8; 32]
+    if salt.len() == 0u64 { return signet.mac.hmac_sha256(zeros, ikm).to_bytes() }
+    signet.mac.hmac_sha256(salt, ikm).to_bytes()
+}
+pub fn hkdf_expand_sha256(prk: [u8], info: [u8], mut okm: [u8]) -> () fails { signet.Error } {
+    if prk.len() < 32u64 { fail signet.Error.InvalidKey }
+    if okm.len() > 8160u64 { fail signet.Error.LimitExceeded }
+    let base = signet.mac.HmacSha256.new(prk)
+    let t = [0u8; 32]
+    let pos = 0u64
+    let counter = 1u64
+    while pos < okm.len() {
+        let h = base.clone()
+        if counter > 1u64 { h.update(t) }
+        h.update(info)
+        let c = [counter.to_u8()]
+        h.update(c)
+        t = h.finalize().to_bytes()
+        h.wipe()
+        let count = if okm.len() - pos < 32u64 { okm.len() - pos } else { 32u64 }
+        for i in 0..count { okm[pos + i] = t[i] }
+        pos = pos + count
+        counter = counter + 1u64
+    }
+    signet.wipe(mut t)
+    base.wipe()
+}
+pub fn hkdf_sha256(salt: [u8], ikm: [u8], info: [u8], mut okm: [u8]) -> () fails { signet.Error } {
+    let prk = hkdf_extract_sha256(salt, ikm)
+    let result = try hkdf_expand_sha256(prk, info, mut okm)
+    signet.wipe(mut prk)
+    match result { .Ok(_) => (), .Err(e) => fail e }
+}
+
+pub fn hkdf_extract_sha384(salt: [u8], ikm: [u8]) -> [u8; 48] {
+    let zeros = [0u8; 48]
+    if salt.len() == 0u64 { return signet.mac.hmac_sha384(zeros, ikm).to_bytes() }
+    signet.mac.hmac_sha384(salt, ikm).to_bytes()
+}
+pub fn hkdf_expand_sha384(prk: [u8], info: [u8], mut okm: [u8]) -> () fails { signet.Error } {
+    if prk.len() < 48u64 { fail signet.Error.InvalidKey }
+    if okm.len() > 12240u64 { fail signet.Error.LimitExceeded }
+    let base = signet.mac.HmacSha384.new(prk)
+    let t = [0u8; 48]
+    let pos = 0u64
+    let counter = 1u64
+    while pos < okm.len() {
+        let h = base.clone()
+        if counter > 1u64 { h.update(t) }
+        h.update(info)
+        let c = [counter.to_u8()]
+        h.update(c)
+        t = h.finalize().to_bytes()
+        h.wipe()
+        let count = if okm.len() - pos < 48u64 { okm.len() - pos } else { 48u64 }
+        for i in 0..count { okm[pos + i] = t[i] }
+        pos = pos + count
+        counter = counter + 1u64
+    }
+    signet.wipe(mut t)
+    base.wipe()
+}
+pub fn hkdf_sha384(salt: [u8], ikm: [u8], info: [u8], mut okm: [u8]) -> () fails { signet.Error } {
+    let prk = hkdf_extract_sha384(salt, ikm)
+    let result = try hkdf_expand_sha384(prk, info, mut okm)
+    signet.wipe(mut prk)
+    match result { .Ok(_) => (), .Err(e) => fail e }
+}
+
+pub fn hkdf_extract_sha512(salt: [u8], ikm: [u8]) -> [u8; 64] {
+    let zeros = [0u8; 64]
+    if salt.len() == 0u64 { return signet.mac.hmac_sha512(zeros, ikm).to_bytes() }
+    signet.mac.hmac_sha512(salt, ikm).to_bytes()
+}
+pub fn hkdf_expand_sha512(prk: [u8], info: [u8], mut okm: [u8]) -> () fails { signet.Error } {
+    if prk.len() < 64u64 { fail signet.Error.InvalidKey }
+    if okm.len() > 16320u64 { fail signet.Error.LimitExceeded }
+    let base = signet.mac.HmacSha512.new(prk)
+    let t = [0u8; 64]
+    let pos = 0u64
+    let counter = 1u64
+    while pos < okm.len() {
+        let h = base.clone()
+        if counter > 1u64 { h.update(t) }
+        h.update(info)
+        let c = [counter.to_u8()]
+        h.update(c)
+        t = h.finalize().to_bytes()
+        h.wipe()
+        let count = if okm.len() - pos < 64u64 { okm.len() - pos } else { 64u64 }
+        for i in 0..count { okm[pos + i] = t[i] }
+        pos = pos + count
+        counter = counter + 1u64
+    }
+    signet.wipe(mut t)
+    base.wipe()
+}
+pub fn hkdf_sha512(salt: [u8], ikm: [u8], info: [u8], mut okm: [u8]) -> () fails { signet.Error } {
+    let prk = hkdf_extract_sha512(salt, ikm)
+    let result = try hkdf_expand_sha512(prk, info, mut okm)
+    signet.wipe(mut prk)
+    match result { .Ok(_) => (), .Err(e) => fail e }
+}
+

@@ -1,0 +1,41 @@
+namespace signet.checksum
+
+@derive(Copy)
+pub struct Adler32 { priv value: u32 }
+pub fn Adler32.new() -> Adler32 { Adler32 { value: 1u32 } }
+pub fn Adler32.with_initial(adler: u32) -> Adler32 { Adler32 { value: adler } }
+pub fn Adler32.update(mut h: Adler32, data: [u8]) { h.value = adler32_update(h.value, data) }
+pub fn Adler32.finalize(h: Adler32) -> u32 { h.value }
+pub fn Adler32.reset(mut h: Adler32) { h.value = 1u32 }
+pub fn adler32(data: [u8]) -> u32 { adler32_update(1u32, data) }
+
+// RFC 1950 §8.2; 5552 bounds the accumulators before reduction.
+@overflow(wrap)
+pub fn adler32_update(adler: u32, data: [u8]) -> u32 {
+    let a = adler & 65535u32
+    let b = adler >> 16
+    let i = 0u64
+    while i < data.len() {
+        let count = if data.len() - i > 5552u64 { 5552u64 } else { data.len() - i }
+        let end = i + count
+        while end - i >= 8u64 {
+            a += data[i].to_u32(); b += a
+            a += data[i + 1u64].to_u32(); b += a
+            a += data[i + 2u64].to_u32(); b += a
+            a += data[i + 3u64].to_u32(); b += a
+            a += data[i + 4u64].to_u32(); b += a
+            a += data[i + 5u64].to_u32(); b += a
+            a += data[i + 6u64].to_u32(); b += a
+            a += data[i + 7u64].to_u32(); b += a
+            i += 8u64
+        }
+        while i < end {
+            a += data[i].to_u32()
+            b += a
+            i += 1u64
+        }
+        a %= 65521u32
+        b %= 65521u32
+    }
+    (b << 16) | a
+}

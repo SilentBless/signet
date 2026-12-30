@@ -1,0 +1,246 @@
+namespace signet.pqc
+
+// Hybrid Post-Quantum / Traditional KEMs combining FIPS 203 ML-KEM-768 and RFC 7748 X25519:
+// 1. X-Wing (`draft-connolly-cfrg-xwing-kem-11`): general-purpose IND-CCA2 hybrid KEM
+//    with 32-byte expandable seed `sk` and `SHA3-256(ss_M || ss_X || ct_X || pk_X || "\\.//^\\")` combiner.
+// 2. TLS 1.3 `X25519MLKEM768` (`draft-ietf-tls-ecdhe-mlkem`, group 0x11EC): raw concatenated
+//    64-byte shared secret `ss_M || ss_X` with RFC 8446 §7.4.2 all-zero X25519 shared-secret rejection.
+
+pub const XWING_SK_LEN: u64 = 32u64
+pub const XWING_PK_LEN: u64 = 1216u64
+pub const XWING_CT_LEN: u64 = 1120u64
+pub const XWING_ENCAPS_SEED_LEN: u64 = 64u64
+pub const XWING_SS_LEN: u64 = 32u64
+
+pub const X25519_MLKEM768_EK_LEN: u64 = 1216u64
+pub const X25519_MLKEM768_DK_LEN: u64 = 2432u64
+pub const X25519_MLKEM768_CT_LEN: u64 = 1120u64
+pub const X25519_MLKEM768_SS_LEN: u64 = 64u64
+
+// ASCII `\./` || `/^\` = 0x5c2e2f2f5e5c (`draft-connolly-cfrg-xwing-kem-11` §5.3).
+priv const hybkem_XWING_LABEL: [u8; 6] = [0x5cu8, 0x2eu8, 0x2fu8, 0x2fu8, 0x5eu8, 0x5cu8]
+
+priv fn hybkem_xwing_combiner(ss_m: [u8; 32], ss_x: [u8; 32], ct_x: [u8; 32], pk_x: [u8; 32]) -> [u8; 32] {
+    let h = signet.hash.Sha3_256.new()
+    h.update(ss_m)
+    h.update(ss_x)
+    h.update(ct_x)
+    h.update(pk_x)
+    h.update(hybkem_XWING_LABEL)
+    let out = h.finalize()
+    h.wipe()
+    out
+}
+
+priv fn hybkem_xwing_expand_sk(
+    sk: [u8; 32],
+    mut dk_m: [u8; 2400],
+    mut sk_x: [u8; 32],
+    mut pk_m: [u8; 1184],
+    mut pk_x: [u8; 32],
+) {
+    let expanded = [0u8; 96]
+    signet.xof.shake256(sk, mut expanded)
+    let d_m = [0u8; 32]
+    let z_m = [0u8; 32]
+    for i in 0..32u64 {
+        d_m[i] = expanded[i]
+        z_m[i] = expanded[32u64 + i]
+        sk_x[i] = expanded[64u64 + i]
+    }
+    signet.wipe(mut expanded)
+    ml_kem_768_keygen(d_m, z_m, mut pk_m, mut dk_m)
+    signet.wipe(mut d_m)
+    signet.wipe(mut z_m)
+    pk_x = signet.curve.x25519_public_key(sk_x)
+}
+
+/// Derives an X-Wing 1,216-byte public encapsulation key from a 32-byte secret seed `sk` (`draft-connolly-cfrg-xwing-kem-11` §5.2).
+pub fn xwing_keygen(sk: [u8; 32], mut pk_out: [u8; 1216]) {
+    let dk_m = [0u8; 2400]
+    let sk_x = [0u8; 32]
+    let pk_m = [0u8; 1184]
+    let pk_x = [0u8; 32]
+    hybkem_xwing_expand_sk(sk, mut dk_m, mut sk_x, mut pk_m, mut pk_x)
+    signet.wipe(mut dk_m)
+    signet.wipe(mut sk_x)
+    for i in 0..1184u64 { pk_out[i] = pk_m[i] }
+    for i in 0..32u64 { pk_out[1184u64 + i] = pk_x[i] }
+}
+
+/// Deterministic X-Wing `DeriveKeyPair(ikm)` (`draft-connolly-cfrg-xwing-kem-11` §5.6): `sk = SHAKE256(ikm, 32)`.
+pub fn xwing_derive_keypair(ikm: [u8], mut sk_out: [u8; 32], mut pk_out: [u8; 1216]) {
+    signet.xof.shake256(ikm, mut sk_out)
+    xwing_keygen(sk_out, mut pk_out)
+}
+
+/// Encapsulates a 32-byte X-Wing shared secret to `pk` using 64 bytes of fresh randomness `eseed`
+/// (`eseed[0..32]` for ML-KEM-768 `m`, `eseed[32..64]` for ephemeral X25519 scalar `ek_X`, §5.4.1).
+pub fn xwing_encaps(pk: [u8; 1216], eseed: [u8; 64], mut ct_out: [u8; 1120]) -> [u8; 32] fails { signet.Error } {
+    let pk_m = [0u8; 1184]
+    let pk_x = [0u8; 32]
+    for i in 0..1184u64 { pk_m[i] = pk[i] }
+    for i in 0..32u64 { pk_x[i] = pk[1184u64 + i] }
+
+    let m_seed = [0u8; 32]
+    let ek_x = [0u8; 32]
+    for i in 0..32u64 {
+        m_seed[i] = eseed[i]
+        ek_x[i] = eseed[32u64 + i]
+    }
+
+    let ct_m = [0u8; 1088]
+    let res = try ml_kem_768_encaps(pk_m, m_seed, mut ct_m)
+    signet.wipe(mut m_seed)
+    let ss_m = match res {
+        .Ok(v) => v
+        .Err(err) => {
+            signet.wipe(mut ek_x)
+            fail err
+        }
+    }
+
+    // X-Wing §4 & Appendix B.1 uses raw RFC 7748 §5 X25519 without early abort.
+    let ct_x = signet.curve.x25519_public_key(ek_x)
+    let ss_x = signet.curve.x25519_scalarmult_raw(ek_x, pk_x)
+    signet.wipe(mut ek_x)
+
+    let ss = hybkem_xwing_combiner(ss_m, ss_x, ct_x, pk_x)
+    signet.wipe(mut ss_m)
+    signet.wipe(mut ss_x)
+
+    for i in 0..1088u64 { ct_out[i] = ct_m[i] }
+    for i in 0..32u64 { ct_out[1088u64 + i] = ct_x[i] }
+    ss
+}
+
+/// Decapsulates an X-Wing 1,120-byte ciphertext `ct` under the 32-byte secret key `sk` (§5.5).
+pub fn xwing_decaps(sk: [u8; 32], ct: [u8; 1120]) -> [u8; 32] fails { signet.Error } {
+    let dk_m = [0u8; 2400]
+    let sk_x = [0u8; 32]
+    let pk_m = [0u8; 1184]
+    let pk_x = [0u8; 32]
+    hybkem_xwing_expand_sk(sk, mut dk_m, mut sk_x, mut pk_m, mut pk_x)
+
+    let ct_m = [0u8; 1088]
+    let ct_x = [0u8; 32]
+    for i in 0..1088u64 { ct_m[i] = ct[i] }
+    for i in 0..32u64 { ct_x[i] = ct[1088u64 + i] }
+
+    let res = try ml_kem_768_decaps(dk_m, ct_m)
+    signet.wipe(mut dk_m)
+    let ss_m = match res {
+        .Ok(v) => v
+        .Err(err) => {
+            signet.wipe(mut sk_x)
+            fail err
+        }
+    }
+
+    let ss_x = signet.curve.x25519_scalarmult_raw(sk_x, ct_x)
+    signet.wipe(mut sk_x)
+
+    let ss = hybkem_xwing_combiner(ss_m, ss_x, ct_x, pk_x)
+    signet.wipe(mut ss_m)
+    signet.wipe(mut ss_x)
+    ss
+}
+
+/// TLS 1.3 `X25519MLKEM768` (`0x11EC`, `draft-ietf-tls-ecdhe-mlkem` §3) key generation:
+/// `ek = ek_mlkem768 (1184B) || pk_x25519 (32B)`, `dk = dk_mlkem768 (2400B) || sk_x25519 (32B)`.
+pub fn x25519_mlkem768_keygen(
+    mlkem_d: [u8; 32],
+    mlkem_z: [u8; 32],
+    x25519_sk: [u8; 32],
+    mut ek_out: [u8; 1216],
+    mut dk_out: [u8; 2432],
+) {
+    let ek_m = [0u8; 1184]
+    let dk_m = [0u8; 2400]
+    ml_kem_768_keygen(mlkem_d, mlkem_z, mut ek_m, mut dk_m)
+    let pk_x = signet.curve.x25519_public_key(x25519_sk)
+    for i in 0..1184u64 { ek_out[i] = ek_m[i] }
+    for i in 0..32u64 { ek_out[1184u64 + i] = pk_x[i] }
+    for i in 0..2400u64 { dk_out[i] = dk_m[i] }
+    for i in 0..32u64 { dk_out[2400u64 + i] = x25519_sk[i] }
+    signet.wipe(mut dk_m)
+}
+
+/// TLS 1.3 `X25519MLKEM768` encapsulation returning the raw 64-byte `ss_mlkem768 || ss_x25519`
+/// and enforcing both FIPS 203 §7.2 `ek` check and RFC 8446 §7.4.2 non-zero X25519 output check.
+pub fn x25519_mlkem768_encaps(
+    ek: [u8; 1216],
+    mlkem_m: [u8; 32],
+    eph_x25519_sk: [u8; 32],
+    mut ct_out: [u8; 1120],
+) -> [u8; 64] fails { signet.Error } {
+    let ek_m = [0u8; 1184]
+    let pk_x = [0u8; 32]
+    for i in 0..1184u64 { ek_m[i] = ek[i] }
+    for i in 0..32u64 { pk_x[i] = ek[1184u64 + i] }
+
+    let ct_m = [0u8; 1088]
+    let ss_m = ml_kem_768_encaps(ek_m, mlkem_m, mut ct_m)?
+    let res_x = try signet.curve.x25519(eph_x25519_sk, pk_x)
+    let ss_x = match res_x {
+        .Ok(v) => v
+        .Err(err) => {
+            signet.wipe(mut ss_m)
+            fail err
+        }
+    }
+    let ct_x = signet.curve.x25519_public_key(eph_x25519_sk)
+    for i in 0..1088u64 { ct_out[i] = ct_m[i] }
+    for i in 0..32u64 { ct_out[1088u64 + i] = ct_x[i] }
+
+    let ss = [0u8; 64]
+    for i in 0..32u64 {
+        ss[i] = ss_m[i]
+        ss[32u64 + i] = ss_x[i]
+    }
+    signet.wipe(mut ss_m)
+    signet.wipe(mut ss_x)
+    ss
+}
+
+/// TLS 1.3 `X25519MLKEM768` decapsulation returning `ss_mlkem768 || ss_x25519` (64 bytes).
+pub fn x25519_mlkem768_decaps(dk: [u8; 2432], ct: [u8; 1120]) -> [u8; 64] fails { signet.Error } {
+    let dk_m = [0u8; 2400]
+    let sk_x = [0u8; 32]
+    for i in 0..2400u64 { dk_m[i] = dk[i] }
+    for i in 0..32u64 { sk_x[i] = dk[2400u64 + i] }
+
+    let ct_m = [0u8; 1088]
+    let ct_x = [0u8; 32]
+    for i in 0..1088u64 { ct_m[i] = ct[i] }
+    for i in 0..32u64 { ct_x[i] = ct[1088u64 + i] }
+
+    let res_m = try ml_kem_768_decaps(dk_m, ct_m)
+    signet.wipe(mut dk_m)
+    let ss_m = match res_m {
+        .Ok(v) => v
+        .Err(err) => {
+            signet.wipe(mut sk_x)
+            fail err
+        }
+    }
+
+    let res_x = try signet.curve.x25519(sk_x, ct_x)
+    signet.wipe(mut sk_x)
+    let ss_x = match res_x {
+        .Ok(v) => v
+        .Err(err) => {
+            signet.wipe(mut ss_m)
+            fail err
+        }
+    }
+
+    let ss = [0u8; 64]
+    for i in 0..32u64 {
+        ss[i] = ss_m[i]
+        ss[32u64 + i] = ss_x[i]
+    }
+    signet.wipe(mut ss_m)
+    signet.wipe(mut ss_x)
+    ss
+}

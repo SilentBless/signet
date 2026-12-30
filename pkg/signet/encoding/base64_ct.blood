@@ -1,0 +1,212 @@
+namespace signet.encoding
+
+// RFC 4648 §4 (Standard Base64) and §5 (URL-safe Base64url) in constant time with canonical pad-bit checks (§3.5).
+
+@derive(Copy, Eq, Show)
+pub enum Base64Variant {
+    Standard
+    StandardUnpadded
+    UrlSafe
+    UrlSafeUnpadded
+}
+
+@inline
+priv fn variant_uses_url(v: Base64Variant) -> bool {
+    v is .UrlSafe | .UrlSafeUnpadded
+}
+
+@inline
+priv fn variant_uses_pad(v: Base64Variant) -> bool {
+    v is .Standard | .UrlSafe
+}
+
+/// Maps a 6-bit value (`0..=63`) to its ASCII character without lookup tables.
+@inline(always)
+@overflow(wrap)
+priv fn b64_encode_sextet(x: u8, url_safe: bool) -> u8 {
+    let v = (x & 63u8).to_u32()
+    // 0..=25  -> 'A'..'Z' (+65)
+    // 26..=51 -> 'a'..'z' (+71)
+    // 52..=61 -> '0'..'9' (-4, i.e. +48 - 52)
+    // 62      -> '+' (43) or '-' (45)
+    // 63      -> '/' (47) or '_' (95)
+    let is_upper = signet.ct.lt_u32(v, 26u32)
+    let is_lower = signet.ct.gt_u32(v, 25u32) & signet.ct.lt_u32(v, 52u32)
+    let is_digit = signet.ct.gt_u32(v, 51u32) & signet.ct.lt_u32(v, 62u32)
+    let is_62 = signet.ct.eq_u32(v, 62u32)
+    let is_63 = signet.ct.eq_u32(v, 63u32)
+
+    let c62 = if url_safe { 45u32 } else { 43u32 }
+    let c63 = if url_safe { 95u32 } else { 47u32 }
+
+    let out = signet.ct.select_u32(is_upper, v + 65u32, 0u32)
+        | signet.ct.select_u32(is_lower, v + 71u32, 0u32)
+        | signet.ct.select_u32(is_digit, v - 4u32, 0u32)
+        | signet.ct.select_u32(is_62, c62, 0u32)
+        | signet.ct.select_u32(is_63, c63, 0u32)
+    out.to_u8()
+}
+
+/// Maps an ASCII byte to `0..=63`, or `0xffff_ffff` if outside the chosen alphabet.
+@inline(always)
+@overflow(wrap)
+priv fn b64_decode_sextet(ch: u8, url_safe: bool) -> u32 {
+    let c = ch.to_u32()
+    let is_upper = signet.ct.gt_u32(c, 64u32) & signet.ct.lt_u32(c, 91u32)
+    let is_lower = signet.ct.gt_u32(c, 96u32) & signet.ct.lt_u32(c, 123u32)
+    let is_digit = signet.ct.gt_u32(c, 47u32) & signet.ct.lt_u32(c, 58u32)
+    let c62 = if url_safe { 45u32 } else { 43u32 }
+    let c63 = if url_safe { 95u32 } else { 47u32 }
+    let is_62 = signet.ct.eq_u32(c, c62)
+    let is_63 = signet.ct.eq_u32(c, c63)
+
+    let valid = is_upper | is_lower | is_digit | is_62 | is_63
+    let val = signet.ct.select_u32(is_upper, c - 65u32, 0u32)
+        | signet.ct.select_u32(is_lower, c - 71u32, 0u32)
+        | signet.ct.select_u32(is_digit, c + 4u32, 0u32)
+        | signet.ct.select_u32(is_62, 62u32, 0u32)
+        | signet.ct.select_u32(is_63, 63u32, 0u32)
+    signet.ct.select_u32(valid, val, 0xffff_ffffu32)
+}
+
+pub fn base64_encoded_len(input_len: u64, variant: Base64Variant) -> u64 fails { signet.Error } {
+    if input_len > ((std.u64.MAX - 4u64) / 4u64) * 3u64 { fail signet.Error.LimitExceeded }
+    let full = input_len / 3u64
+    let rem = input_len % 3u64
+    if variant_uses_pad(variant) {
+        if rem == 0u64 { full * 4u64 } else { (full + 1u64) * 4u64 }
+    } else {
+        let tail = if rem == 0u64 { 0u64 } else { rem + 1u64 }
+        full * 4u64 + tail
+    }
+}
+
+/// Encodes `src` into `dst` according to `variant` (RFC 4648 §4 / §5), returning bytes written.
+pub fn base64_encode(src: [u8], mut dst: [u8], variant: Base64Variant) -> u64 fails { signet.Error } {
+    let needed = base64_encoded_len(src.len(), variant)?
+    if dst.len() < needed { fail signet.Error.BufferTooSmall { required: needed } }
+    let url = variant_uses_url(variant)
+    let pad = variant_uses_pad(variant)
+    let n = src.len()
+    let i = 0u64
+    let o = 0u64
+    while i + 3u64 <= n {
+        let b0 = src[i]
+        let b1 = src[i + 1u64]
+        let b2 = src[i + 2u64]
+        dst[o] = b64_encode_sextet(b0 >> 2, url)
+        dst[o + 1u64] = b64_encode_sextet(((b0 & 0x03u8) << 4) | (b1 >> 4), url)
+        dst[o + 2u64] = b64_encode_sextet(((b1 & 0x0fu8) << 2) | (b2 >> 6), url)
+        dst[o + 3u64] = b64_encode_sextet(b2 & 0x3fu8, url)
+        i += 3u64
+        o += 4u64
+    }
+    let rem = n - i
+    if rem == 1u64 {
+        let b0 = src[i]
+        dst[o] = b64_encode_sextet(b0 >> 2, url)
+        dst[o + 1u64] = b64_encode_sextet((b0 & 0x03u8) << 4, url)
+        if pad {
+            dst[o + 2u64] = '='
+            dst[o + 3u64] = '='
+        }
+    } else if rem == 2u64 {
+        let b0 = src[i]
+        let b1 = src[i + 1u64]
+        dst[o] = b64_encode_sextet(b0 >> 2, url)
+        dst[o + 1u64] = b64_encode_sextet(((b0 & 0x03u8) << 4) | (b1 >> 4), url)
+        dst[o + 2u64] = b64_encode_sextet((b1 & 0x0fu8) << 2, url)
+        if pad {
+            dst[o + 3u64] = '='
+        }
+    }
+    needed
+}
+
+pub fn base64_encode_alloc(src: [u8], variant: Base64Variant) -> Vec<u8> fails { signet.Error } {
+    let needed = base64_encoded_len(src.len(), variant)?
+    let out: Vec<u8> = Vec.with_capacity(needed)
+    for _ in 0..needed { out.push(0u8) }
+    let _ = base64_encode(src, mut out, variant)?
+    out
+}
+
+/// Decodes Base64/Base64url `enc` into `dst` with strict RFC 4648 §3.5 canonical pad-bit checking.
+/// Wipes written bytes in `dst` before returning `InvalidEncoding` on any malformed character or padding.
+pub fn base64_decode(enc: [u8], mut dst: [u8], variant: Base64Variant) -> u64 fails { signet.Error } {
+    let n = enc.len()
+    if n == 0u64 { return 0u64 }
+    let url = variant_uses_url(variant)
+    let pad = variant_uses_pad(variant)
+
+    let eff_len = n
+    if pad {
+        if (n & 3u64) != 0u64 { fail signet.Error.InvalidEncoding }
+        let eq1 = signet.ct.eq_u8(enc[n - 1u64], '=').to_u64()
+        let eq2 = signet.ct.eq_u8(enc[n - 2u64], '=').to_u64()
+        // `=` in the penultimate slot without `=` in the final slot is invalid.
+        if (eq2 & (eq1 ^ 1u64)) != 0u64 { fail signet.Error.InvalidEncoding }
+        eff_len = n - eq1 - (eq1 & eq2)
+    } else {
+        if (n & 3u64) == 1u64 { fail signet.Error.InvalidEncoding }
+    }
+
+    let full_quads = eff_len / 4u64
+    let rem = eff_len & 3u64
+    if rem == 1u64 { fail signet.Error.InvalidEncoding }
+    let tail_bytes = if rem == 0u64 { 0u64 } else { rem - 1u64 }
+    let out_len = full_quads * 3u64 + tail_bytes
+    if dst.len() < out_len { fail signet.Error.BufferTooSmall { required: out_len } }
+
+    let bad = 0u32
+    let i = 0u64
+    let o = 0u64
+    let full_end = full_quads * 4u64
+    while i < full_end {
+        let s0 = b64_decode_sextet(enc[i], url)
+        let s1 = b64_decode_sextet(enc[i + 1u64], url)
+        let s2 = b64_decode_sextet(enc[i + 2u64], url)
+        let s3 = b64_decode_sextet(enc[i + 3u64], url)
+        bad |= ((s0 | s1) | (s2 | s3)) >> 31
+        let triple = ((s0 & 63u32) << 18) | ((s1 & 63u32) << 12) | ((s2 & 63u32) << 6) | (s3 & 63u32)
+        dst[o] = (triple >> 16).to_u8()
+        dst[o + 1u64] = ((triple >> 8) & 0xffu32).to_u8()
+        dst[o + 2u64] = (triple & 0xffu32).to_u8()
+        i += 4u64
+        o += 3u64
+    }
+    if rem == 2u64 {
+        let s0 = b64_decode_sextet(enc[i], url)
+        let s1 = b64_decode_sextet(enc[i + 1u64], url)
+        bad |= (s0 | s1) >> 31
+        // RFC 4648 §3.5: unused 4 low bits of `s1` must be zero.
+        bad |= signet.ct.is_zero_u32(s1 & 0x0fu32) ^ 1u32
+        dst[o] = (((s0 & 63u32) << 2) | ((s1 & 63u32) >> 4)).to_u8()
+    } else if rem == 3u64 {
+        let s0 = b64_decode_sextet(enc[i], url)
+        let s1 = b64_decode_sextet(enc[i + 1u64], url)
+        let s2 = b64_decode_sextet(enc[i + 2u64], url)
+        bad |= ((s0 | s1) | s2) >> 31
+        // RFC 4648 §3.5: unused 2 low bits of `s2` must be zero.
+        bad |= signet.ct.is_zero_u32(s2 & 0x03u32) ^ 1u32
+        let pair = ((s0 & 63u32) << 10) | ((s1 & 63u32) << 4) | ((s2 & 63u32) >> 2)
+        dst[o] = (pair >> 8).to_u8()
+        dst[o + 1u64] = (pair & 0xffu32).to_u8()
+    }
+
+    if signet.ct.is_zero_u32(bad) == 0u32 {
+        std.mem.volatile_zero(mut dst[0..out_len])
+        fail signet.Error.InvalidEncoding
+    }
+    out_len
+}
+
+pub fn base64_decode_alloc(enc: [u8], variant: Base64Variant) -> Vec<u8> fails { signet.Error } {
+    if enc.len() == 0u64 { return [] }
+    let max_out = (enc.len() / 4u64 + 1u64) * 3u64
+    let buf: Vec<u8> = Vec.with_capacity(max_out)
+    for _ in 0..max_out { buf.push(0u8) }
+    let written = base64_decode(enc, mut buf, variant)?
+    buf.truncate(written)
+    buf
+}

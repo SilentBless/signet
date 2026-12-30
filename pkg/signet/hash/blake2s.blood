@@ -1,0 +1,241 @@
+namespace signet.hash
+
+priv const blake2s_iv: [u32; 8] = [0x6a09e667u32, 0xbb67ae85u32, 0x3c6ef372u32, 0xa54ff53au32, 0x510e527fu32, 0x9b05688cu32, 0x1f83d9abu32, 0x5be0cd19u32]
+
+pub struct Blake2s {
+    priv cv: [u32; 8]
+    priv buf: [u8; 64]
+    priv used: u64
+    priv out_len: u64
+    priv t0: u32
+    priv t1: u32
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn blake2s_g(mut a: u32, mut b: u32, mut c: u32, mut d: u32, x: u32, y: u32) {
+    a = a + b + x
+    d = (d ^ a).rotate_right(16u32)
+    c += d
+    b = (b ^ c).rotate_right(12u32)
+    a = a + b + y
+    d = (d ^ a).rotate_right(8u32)
+    c += d
+    b = (b ^ c).rotate_right(7u32)
+}
+
+@overflow(wrap)
+priv fn blake2s_compress(mut cv: [u32; 8], block: [u8], at: u64, t0: u32, t1: u32, last: bool) {
+    let words = block[at..at + 64]
+    let m0 = std.bytes.load_u32_le(words, 0)
+    let m1 = std.bytes.load_u32_le(words, 4)
+    let m2 = std.bytes.load_u32_le(words, 8)
+    let m3 = std.bytes.load_u32_le(words, 12)
+    let m4 = std.bytes.load_u32_le(words, 16)
+    let m5 = std.bytes.load_u32_le(words, 20)
+    let m6 = std.bytes.load_u32_le(words, 24)
+    let m7 = std.bytes.load_u32_le(words, 28)
+    let m8 = std.bytes.load_u32_le(words, 32)
+    let m9 = std.bytes.load_u32_le(words, 36)
+    let m10 = std.bytes.load_u32_le(words, 40)
+    let m11 = std.bytes.load_u32_le(words, 44)
+    let m12 = std.bytes.load_u32_le(words, 48)
+    let m13 = std.bytes.load_u32_le(words, 52)
+    let m14 = std.bytes.load_u32_le(words, 56)
+    let m15 = std.bytes.load_u32_le(words, 60)
+    let v0 = cv[0]
+    let v1 = cv[1]
+    let v2 = cv[2]
+    let v3 = cv[3]
+    let v4 = cv[4]
+    let v5 = cv[5]
+    let v6 = cv[6]
+    let v7 = cv[7]
+    let v8 = blake2s_iv[0]
+    let v9 = blake2s_iv[1]
+    let v10 = blake2s_iv[2]
+    let v11 = blake2s_iv[3]
+    let v12 = blake2s_iv[4] ^ t0
+    let v13 = blake2s_iv[5] ^ t1
+    let v14 = blake2s_iv[6] ^ (if last { std.u32.MAX } else { 0u32 })
+    let v15 = blake2s_iv[7]
+    blake2s_g(mut v0, mut v4, mut v8, mut v12, m0, m1)
+    blake2s_g(mut v1, mut v5, mut v9, mut v13, m2, m3)
+    blake2s_g(mut v2, mut v6, mut v10, mut v14, m4, m5)
+    blake2s_g(mut v3, mut v7, mut v11, mut v15, m6, m7)
+    blake2s_g(mut v0, mut v5, mut v10, mut v15, m8, m9)
+    blake2s_g(mut v1, mut v6, mut v11, mut v12, m10, m11)
+    blake2s_g(mut v2, mut v7, mut v8, mut v13, m12, m13)
+    blake2s_g(mut v3, mut v4, mut v9, mut v14, m14, m15)
+    blake2s_g(mut v0, mut v4, mut v8, mut v12, m14, m10)
+    blake2s_g(mut v1, mut v5, mut v9, mut v13, m4, m8)
+    blake2s_g(mut v2, mut v6, mut v10, mut v14, m9, m15)
+    blake2s_g(mut v3, mut v7, mut v11, mut v15, m13, m6)
+    blake2s_g(mut v0, mut v5, mut v10, mut v15, m1, m12)
+    blake2s_g(mut v1, mut v6, mut v11, mut v12, m0, m2)
+    blake2s_g(mut v2, mut v7, mut v8, mut v13, m11, m7)
+    blake2s_g(mut v3, mut v4, mut v9, mut v14, m5, m3)
+    blake2s_g(mut v0, mut v4, mut v8, mut v12, m11, m8)
+    blake2s_g(mut v1, mut v5, mut v9, mut v13, m12, m0)
+    blake2s_g(mut v2, mut v6, mut v10, mut v14, m5, m2)
+    blake2s_g(mut v3, mut v7, mut v11, mut v15, m15, m13)
+    blake2s_g(mut v0, mut v5, mut v10, mut v15, m10, m14)
+    blake2s_g(mut v1, mut v6, mut v11, mut v12, m3, m6)
+    blake2s_g(mut v2, mut v7, mut v8, mut v13, m7, m1)
+    blake2s_g(mut v3, mut v4, mut v9, mut v14, m9, m4)
+    blake2s_g(mut v0, mut v4, mut v8, mut v12, m7, m9)
+    blake2s_g(mut v1, mut v5, mut v9, mut v13, m3, m1)
+    blake2s_g(mut v2, mut v6, mut v10, mut v14, m13, m12)
+    blake2s_g(mut v3, mut v7, mut v11, mut v15, m11, m14)
+    blake2s_g(mut v0, mut v5, mut v10, mut v15, m2, m6)
+    blake2s_g(mut v1, mut v6, mut v11, mut v12, m5, m10)
+    blake2s_g(mut v2, mut v7, mut v8, mut v13, m4, m0)
+    blake2s_g(mut v3, mut v4, mut v9, mut v14, m15, m8)
+    blake2s_g(mut v0, mut v4, mut v8, mut v12, m9, m0)
+    blake2s_g(mut v1, mut v5, mut v9, mut v13, m5, m7)
+    blake2s_g(mut v2, mut v6, mut v10, mut v14, m2, m4)
+    blake2s_g(mut v3, mut v7, mut v11, mut v15, m10, m15)
+    blake2s_g(mut v0, mut v5, mut v10, mut v15, m14, m1)
+    blake2s_g(mut v1, mut v6, mut v11, mut v12, m11, m12)
+    blake2s_g(mut v2, mut v7, mut v8, mut v13, m6, m8)
+    blake2s_g(mut v3, mut v4, mut v9, mut v14, m3, m13)
+    blake2s_g(mut v0, mut v4, mut v8, mut v12, m2, m12)
+    blake2s_g(mut v1, mut v5, mut v9, mut v13, m6, m10)
+    blake2s_g(mut v2, mut v6, mut v10, mut v14, m0, m11)
+    blake2s_g(mut v3, mut v7, mut v11, mut v15, m8, m3)
+    blake2s_g(mut v0, mut v5, mut v10, mut v15, m4, m13)
+    blake2s_g(mut v1, mut v6, mut v11, mut v12, m7, m5)
+    blake2s_g(mut v2, mut v7, mut v8, mut v13, m15, m14)
+    blake2s_g(mut v3, mut v4, mut v9, mut v14, m1, m9)
+    blake2s_g(mut v0, mut v4, mut v8, mut v12, m12, m5)
+    blake2s_g(mut v1, mut v5, mut v9, mut v13, m1, m15)
+    blake2s_g(mut v2, mut v6, mut v10, mut v14, m14, m13)
+    blake2s_g(mut v3, mut v7, mut v11, mut v15, m4, m10)
+    blake2s_g(mut v0, mut v5, mut v10, mut v15, m0, m7)
+    blake2s_g(mut v1, mut v6, mut v11, mut v12, m6, m3)
+    blake2s_g(mut v2, mut v7, mut v8, mut v13, m9, m2)
+    blake2s_g(mut v3, mut v4, mut v9, mut v14, m8, m11)
+    blake2s_g(mut v0, mut v4, mut v8, mut v12, m13, m11)
+    blake2s_g(mut v1, mut v5, mut v9, mut v13, m7, m14)
+    blake2s_g(mut v2, mut v6, mut v10, mut v14, m12, m1)
+    blake2s_g(mut v3, mut v7, mut v11, mut v15, m3, m9)
+    blake2s_g(mut v0, mut v5, mut v10, mut v15, m5, m0)
+    blake2s_g(mut v1, mut v6, mut v11, mut v12, m15, m4)
+    blake2s_g(mut v2, mut v7, mut v8, mut v13, m8, m6)
+    blake2s_g(mut v3, mut v4, mut v9, mut v14, m2, m10)
+    blake2s_g(mut v0, mut v4, mut v8, mut v12, m6, m15)
+    blake2s_g(mut v1, mut v5, mut v9, mut v13, m14, m9)
+    blake2s_g(mut v2, mut v6, mut v10, mut v14, m11, m3)
+    blake2s_g(mut v3, mut v7, mut v11, mut v15, m0, m8)
+    blake2s_g(mut v0, mut v5, mut v10, mut v15, m12, m2)
+    blake2s_g(mut v1, mut v6, mut v11, mut v12, m13, m7)
+    blake2s_g(mut v2, mut v7, mut v8, mut v13, m1, m4)
+    blake2s_g(mut v3, mut v4, mut v9, mut v14, m10, m5)
+    blake2s_g(mut v0, mut v4, mut v8, mut v12, m10, m2)
+    blake2s_g(mut v1, mut v5, mut v9, mut v13, m8, m4)
+    blake2s_g(mut v2, mut v6, mut v10, mut v14, m7, m6)
+    blake2s_g(mut v3, mut v7, mut v11, mut v15, m1, m5)
+    blake2s_g(mut v0, mut v5, mut v10, mut v15, m15, m11)
+    blake2s_g(mut v1, mut v6, mut v11, mut v12, m9, m14)
+    blake2s_g(mut v2, mut v7, mut v8, mut v13, m3, m12)
+    blake2s_g(mut v3, mut v4, mut v9, mut v14, m13, m0)
+    cv[0] ^= v0 ^ v8
+    cv[1] ^= v1 ^ v9
+    cv[2] ^= v2 ^ v10
+    cv[3] ^= v3 ^ v11
+    cv[4] ^= v4 ^ v12
+    cv[5] ^= v5 ^ v13
+    cv[6] ^= v6 ^ v14
+    cv[7] ^= v7 ^ v15
+}
+
+priv fn blake2s_init(out_len: u64, key: [u8]) -> Blake2s {
+    let h = Blake2s { cv: blake2s_iv, buf: [0u8; 64], used: 0, out_len: out_len, t0: 0, t1: 0 }
+    h.cv[0] ^= 0x01010000u32 | (key.len().to_u32() << 8) | out_len.to_u32()
+    if key.len() != 0 {
+        for i in 0..key.len() { h.buf[i] = key[i] }
+        h.used = 64
+    }
+    h
+}
+
+pub fn Blake2s.with_params(out_len: u64, key: [u8]) -> Blake2s fails { signet.Error } {
+    if out_len == 0 || out_len > 32 { fail signet.Error.InvalidLength }
+    if key.len() > 32 { fail signet.Error.InvalidKey }
+    blake2s_init(out_len, key)
+}
+
+@overflow(wrap)
+priv fn blake2s_count(mut h: Blake2s, n: u64) {
+    h.t0 += n.to_u32()
+    if h.t0 < n.to_u32() { h.t1 += 1u32 }
+}
+
+pub fn Blake2s.update(mut h: Blake2s, data: [u8]) {
+    let pos = 0u64
+    if h.used != 0 {
+        let take = std.num.min(64u64 - h.used, data.len())
+        for i in 0..take { h.buf[h.used + i] = data[i] }
+        h.used += take
+        if take == data.len() { return }
+        blake2s_count(mut h, 64)
+        blake2s_compress(mut h.cv, h.buf, 0, h.t0, h.t1, false)
+        pos = take
+    }
+    while data.len() - pos > 64 {
+        blake2s_count(mut h, 64)
+        blake2s_compress(mut h.cv, data, pos, h.t0, h.t1, false)
+        pos += 64
+    }
+    h.used = data.len() - pos
+    for i in 0..h.used { h.buf[i] = data[pos + i] }
+}
+
+priv fn blake2s_finish(h: Blake2s, mut out: [u8]) {
+    let x = h.clone()
+    for i in x.used..64 { x.buf[i] = 0 }
+    blake2s_count(mut x, x.used)
+    blake2s_compress(mut x.cv, x.buf, 0, x.t0, x.t1, true)
+
+    let bytes = std.num.min(out.len(), x.out_len)
+    let words = bytes >> 2
+    for i in 0..words { std.bytes.store_u32_le_slice(mut out, i << 2, x.cv[i]) }
+    for i in (words << 2)..bytes { out[i] = (x.cv[i >> 2] >> ((i & 3) * 8).to_u32()).to_u8() }
+    for i in bytes..out.len() { out[i] = 0 }
+    x.wipe()
+}
+
+pub fn Blake2s.finalize_into(h: Blake2s, mut out: [u8]) fails { signet.Error } {
+    if out.len() != h.out_len { fail signet.Error.InvalidLength }
+    blake2s_finish(h, mut out)
+}
+
+pub fn Blake2s.wipe(mut h: Blake2s) {
+    signet.wipe_u32(mut h.cv)
+    signet.wipe(mut h.buf)
+    h.used = 0
+    h.out_len = 0
+    h.t0 = 0
+    h.t1 = 0
+}
+
+pub fn blake2s(data: [u8], key: [u8], mut out: [u8]) fails { signet.Error } {
+    let h = Blake2s.with_params(out.len(), key)?
+    h.update(data)
+    h.finalize_into(mut out)?
+    h.wipe()
+}
+
+pub fn Blake2s.new256() -> Blake2s { blake2s_init(32, b"") }
+
+pub fn Blake2s.finalize256(h: Blake2s) -> [u8; 32] {
+    let out = [0u8; 32]
+    blake2s_finish(h, mut out)
+    out
+}
+
+pub fn blake2s256(data: [u8]) -> [u8; 32] {
+    let h = Blake2s.new256()
+    h.update(data)
+    h.finalize256()
+}

@@ -1,0 +1,90 @@
+namespace signet.mac
+
+pub struct Kmac128 { priv xof: signet.xof.CShake128 }
+@overflow(wrap)
+pub fn Kmac128.new(key: [u8], custom: [u8]) -> Kmac128 {
+    let xof = signet.xof.CShake128.new(b"KMAC", custom)
+    let enc = [0u8; 9]
+    let a = signet.xof.left_encode(168u64, mut enc)
+    xof.update(enc[0..a])
+    let b = signet.xof.left_encode(key.len() * 8u64, mut enc)
+    xof.update(enc[0..b])
+    xof.update(key)
+    let zeros = [0u8; 168]
+    let rem = (a + b + key.len()) % 168u64
+    if rem != 0u64 { xof.update(zeros[0..168u64 - rem]) }
+    Kmac128 { xof }
+}
+pub fn Kmac128.update(mut k: Kmac128, data: [u8]) { k.xof.update(data) }
+@overflow(wrap)
+pub fn Kmac128.finalize_into(mut k: Kmac128, mut out: [u8]) {
+    let enc = [0u8; 9]
+    let n = signet.xof.right_encode(out.len() * 8u64, mut enc)
+    k.xof.update(enc[0..n])
+    k.xof.squeeze(mut out)
+}
+pub fn Kmac128.finalize_xof_into(mut k: Kmac128, mut out: [u8]) {
+    let enc = [0u8; 9]
+    let n = signet.xof.right_encode(0u64, mut enc)
+    k.xof.update(enc[0..n])
+    k.xof.squeeze(mut out)
+}
+pub fn Kmac128.wipe(mut k: Kmac128) { k.xof.wipe() }
+pub fn kmac128(key: [u8], custom: [u8], data: [u8], mut out: [u8]) {
+    let k = Kmac128.new(key, custom)
+    k.update(data); k.finalize_into(mut out); k.wipe()
+}
+pub fn kmac128_tag32(key: [u8], custom: [u8], data: [u8]) -> signet.Tag32 {
+    let out = [0u8; 32]
+    kmac128(key, custom, data, mut out)
+    signet.Tag32.from_bytes(out)
+}
+pub fn kmac128_xof(key: [u8], custom: [u8], data: [u8], mut out: [u8]) {
+    let k = Kmac128.new(key, custom)
+    k.update(data); k.finalize_xof_into(mut out); k.wipe()
+}
+
+pub struct Kmac256 { priv xof: signet.xof.CShake256 }
+@overflow(wrap)
+pub fn Kmac256.new(key: [u8], custom: [u8]) -> Kmac256 {
+    let xof = signet.xof.CShake256.new(b"KMAC", custom)
+    let enc = [0u8; 9]
+    let a = signet.xof.left_encode(136u64, mut enc)
+    xof.update(enc[0..a])
+    let b = signet.xof.left_encode(key.len() * 8u64, mut enc)
+    xof.update(enc[0..b])
+    xof.update(key)
+    let zeros = [0u8; 136]
+    let rem = (a + b + key.len()) % 136u64
+    if rem != 0u64 { xof.update(zeros[0..136u64 - rem]) }
+    Kmac256 { xof }
+}
+pub fn Kmac256.update(mut k: Kmac256, data: [u8]) { k.xof.update(data) }
+@overflow(wrap)
+pub fn Kmac256.finalize_into(mut k: Kmac256, mut out: [u8]) {
+    let enc = [0u8; 9]
+    let n = signet.xof.right_encode(out.len() * 8u64, mut enc)
+    k.xof.update(enc[0..n])
+    k.xof.squeeze(mut out)
+}
+pub fn Kmac256.finalize_xof_into(mut k: Kmac256, mut out: [u8]) {
+    let enc = [0u8; 9]
+    let n = signet.xof.right_encode(0u64, mut enc)
+    k.xof.update(enc[0..n])
+    k.xof.squeeze(mut out)
+}
+pub fn Kmac256.wipe(mut k: Kmac256) { k.xof.wipe() }
+pub fn kmac256(key: [u8], custom: [u8], data: [u8], mut out: [u8]) {
+    let k = Kmac256.new(key, custom)
+    k.update(data); k.finalize_into(mut out); k.wipe()
+}
+pub fn kmac256_tag64(key: [u8], custom: [u8], data: [u8]) -> signet.Tag64 {
+    let out = [0u8; 64]
+    kmac256(key, custom, data, mut out)
+    signet.Tag64.from_bytes(out)
+}
+pub fn kmac256_xof(key: [u8], custom: [u8], data: [u8], mut out: [u8]) {
+    let k = Kmac256.new(key, custom)
+    k.update(data); k.finalize_xof_into(mut out); k.wipe()
+}
+

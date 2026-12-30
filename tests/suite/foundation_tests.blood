@@ -1,0 +1,105 @@
+namespace suite.foundation
+
+test "constant-time comparisons, masks, and table lookups hold across boundaries" {
+    assert signet.ct.is_zero_u64(0) == 1
+    assert signet.ct.is_zero_u64(1) == 0
+    assert signet.ct.is_zero_u64(std.u64.MAX) == 0
+    assert signet.ct.lt_u64(0, 1) == 1
+    assert signet.ct.lt_u64(1, 1) == 0
+    assert signet.ct.lt_u64(std.u64.MAX, 0) == 0
+    assert signet.ct.select_u64(1, 0xdead_beef, 0xcafe_babe) == 0xdead_beef
+    assert signet.ct.select_u64(0, 0xdead_beef, 0xcafe_babe) == 0xcafe_babe
+
+    let x = b"0123456789abcdefXYZ"
+    let y = b"0123456789abcdefXYZ"
+    let z = b"0123456789abcdefXYW"
+    assert signet.ct.eq(x, y)
+    assert !signet.ct.eq(x, z)
+    assert !signet.ct.eq(x, b"0123")
+    assert signet.ct.eq_secret_len(x, y)
+    assert !signet.ct.eq_secret_len(x, z)
+    assert !signet.ct.eq_secret_len(x, b"")
+    assert signet.ct.eq_secret_len(b"", b"")
+
+    let table = b"AAAABBBBCCCCDDDD"
+    let out = [0u8; 4]
+    signet.ct.lookup_bytes(table, 4, 4, 2, mut out)
+    assert out.eq(b"CCCC")
+    signet.ct.lookup_bytes(table, 4, 4, 9, mut out)
+    assert signet.ct.is_zero_bytes(out)
+}
+
+test "128-bit GF(2) carry-less multiply matches reference polynomial multiplication" {
+    for (a, b) in [
+        (0u64, 0u64),
+        (1u64, 1u64),
+        (0xffff_ffff_ffff_ffffu64, 0xffff_ffff_ffff_ffffu64),
+        (0x8765_4321_fedc_ba98u64, 0x0123_4567_89ab_cdefu64),
+        (0x8000_0000_0000_0001u64, 0x8000_0000_0000_0001u64),
+    ] {
+        let (lo, hi) = signet.ct.clmul64_wide(a, b)
+        let ref_lo = 0u64
+        let ref_hi = 0u64
+        for i in 0..64u64 {
+            if ((b >> i) & 1u64) != 0u64 {
+                ref_lo ^= a << i
+                if i > 0u64 { ref_hi ^= a >> (64u64 - i) }
+            }
+        }
+        assert lo == ref_lo
+        assert hi == ref_hi
+    }
+}
+
+test "SecretBox redacts display, zeroes source on move, and Tag16 enforces constant-time verify" {
+    let raw = [0x42u8; 32]
+    let secret = signet.SecretBox.from_mut(mut raw)
+    assert signet.ct.is_zero_bytes(raw)
+    assert secret.expose().len() == 32
+    assert secret.expose()[0] == 0x42u8
+    assert "$secret" == "<REDACTED>"
+    secret.wipe()
+
+    let tag = signet.Tag16.from_bytes(b"0123456789abcdef")
+    let _ = tag.verify(b"0123456789abcdef")?
+    assert (try tag.verify(b"0123456789abcdeX")) is .Err(.AuthFailed)
+    assert (try tag.verify(b"short")) is .Err(.AuthFailed)
+}
+
+test "RFC 4648 constant-time hex and Base64 vectors reject non-canonical padding bits" {
+    // RFC 4648 §10 Base16 & Base64 test vectors
+    let hex_vec = signet.encoding.hex_encode_alloc(b"foobar")?
+    assert hex_vec.view_of().eq(b"666f6f626172")
+    let hex_dec = signet.encoding.hex_decode_alloc(b"666F6f626172")?
+    assert hex_dec.view_of().eq(b"foobar")
+    assert (try signet.encoding.hex_decode_alloc(b"666g")) is .Err(.InvalidEncoding)
+    assert (try signet.encoding.hex_decode_alloc(b"666")) is .Err(.InvalidEncoding)
+
+    let cases: [([u8], [u8]); 7] = [
+        (b"", b""),
+        (b"f", b"Zg=="),
+        (b"fo", b"Zm8="),
+        (b"foo", b"Zm9v"),
+        (b"foob", b"Zm9vYg=="),
+        (b"fooba", b"Zm9vYmE="),
+        (b"foobar", b"Zm9vYmFy"),
+    ]
+    for (plain, expected) in cases {
+        let enc = signet.encoding.base64_encode_alloc(plain, .Standard)?
+        assert enc.view_of().eq(expected)
+        let dec = signet.encoding.base64_decode_alloc(expected, .Standard)?
+        assert dec.view_of().eq(plain)
+    }
+
+    // URL-safe unpadded round-trip for bytes 0xfb, 0xff, 0xfe (`-_` characters)
+    let raw: [u8; 3] = [0xfbu8, 0xffu8, 0xfeu8]
+    let url_enc = signet.encoding.base64_encode_alloc(raw, .UrlSafeUnpadded)?
+    assert url_enc.view_of().eq(b"-__-")
+    let url_dec = signet.encoding.base64_decode_alloc(url_enc, .UrlSafeUnpadded)?
+    assert url_dec.view_of().eq(raw)
+
+    // Non-canonical trailing bits in `Zh==` ('h' = 33 = 0b100001, low 4 bits != 0 for 1-byte output)
+    let dirty = [0xffu8; 4]
+    assert (try signet.encoding.base64_decode(b"Zh==", mut dirty, .Standard)) is .Err(.InvalidEncoding)
+    assert dirty[0] == 0u8
+}

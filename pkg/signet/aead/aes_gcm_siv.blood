@@ -1,0 +1,145 @@
+namespace signet.aead
+
+priv const GCMSIV_MAX_SEGMENT: u64 = 1u64 << 36
+
+priv fn gcmsiv_check(aad_len: u64, text_len: u64, dst_len: u64) -> () fails { signet.Error } {
+    if aad_len > GCMSIV_MAX_SEGMENT || text_len > GCMSIV_MAX_SEGMENT { fail signet.Error.LimitExceeded }
+    if dst_len < text_len { fail signet.Error.BufferTooSmall { required: text_len } }
+}
+
+priv fn gcmsiv_derive<T: signet.cipher.AesBlock>(c: T, nonce: [u8; 12], mut auth_key: [u8; 16], mut enc_key: [u8]) {
+    let input = [0u8; 64]
+    for i in 0..4 {
+        std.bytes.store_u32_le_slice(mut input, i * 16u64, i.to_u32())
+        for j in 0..12 { input[i * 16u64 + 4u64 + j] = nonce[j] }
+    }
+    let output = signet.cipher.AesBlock.encrypt_4blocks(c, input)
+    for i in 0..8 {
+        auth_key[i] = output[i]
+        auth_key[8u64 + i] = output[16u64 + i]
+        enc_key[i] = output[32u64 + i]
+        enc_key[8u64 + i] = output[48u64 + i]
+    }
+    signet.wipe(mut output)
+    if enc_key.len() == 32u64 {
+        std.bytes.store_u32_le_slice(mut input, 0u64, 4u32)
+        std.bytes.store_u32_le_slice(mut input, 16u64, 5u32)
+        let derived = signet.cipher.AesBlock.encrypt_4blocks(c, input)
+        for i in 0..8 {
+            enc_key[16u64 + i] = derived[i]
+            enc_key[24u64 + i] = derived[16u64 + i]
+        }
+        signet.wipe(mut derived)
+    }
+}
+
+priv fn gcmsiv_key128(key: [u8; 16], nonce: [u8; 12]) -> (Polyval, signet.cipher.Aes128) {
+    let master = signet.cipher.Aes128.new(key)
+    let auth_key = [0u8; 16]
+    let enc_key = [0u8; 16]
+    gcmsiv_derive(master, nonce, mut auth_key, mut enc_key)
+    master.wipe()
+    let p = Polyval.new(auth_key)
+    let c = signet.cipher.Aes128.new(enc_key)
+    signet.wipe(mut auth_key)
+    signet.wipe(mut enc_key)
+    (p, c)
+}
+
+priv fn gcmsiv_key256(key: [u8; 32], nonce: [u8; 12]) -> (Polyval, signet.cipher.Aes256) {
+    let master = signet.cipher.Aes256.new(key)
+    let auth_key = [0u8; 16]
+    let enc_key = [0u8; 32]
+    gcmsiv_derive(master, nonce, mut auth_key, mut enc_key)
+    master.wipe()
+    let p = Polyval.new(auth_key)
+    let c = signet.cipher.Aes256.new(enc_key)
+    signet.wipe(mut auth_key)
+    signet.wipe(mut enc_key)
+    (p, c)
+}
+
+priv fn gcmsiv_tag<T: signet.cipher.AesBlock>(c: T, mut p: Polyval, nonce: [u8; 12], aad: [u8], plain: [u8]) -> [u8; 16] {
+    p.update_padded(aad)
+    p.update_padded(plain)
+    let lengths = [0u8; 16]
+    std.bytes.store_u64_le_slice(mut lengths, 0u64, aad.len() << 3)
+    std.bytes.store_u64_le_slice(mut lengths, 8u64, plain.len() << 3)
+    p.update_block(lengths)
+    let pre_tag = p.finalize()
+    for i in 0..12 { pre_tag[i] ^= nonce[i] }
+    pre_tag[15] &= 0x7fu8
+    let tag = signet.cipher.AesBlock.encrypt_block(c, pre_tag)
+    signet.wipe(mut pre_tag)
+    tag
+}
+
+priv fn gcmsiv_seal<T: signet.cipher.AesBlock + signet.cipher.AesSivCtr>(mut c: T, mut p: Polyval, nonce: [u8; 12], aad: [u8], plain: [u8], mut dst: [u8], in_place: bool) -> signet.Tag16 fails { signet.Error } {
+    defer p.wipe()
+    defer signet.cipher.AesBlock.wipe(mut c)
+    let tag = if in_place { gcmsiv_tag(c, mut p, nonce, aad, dst) } else { gcmsiv_tag(c, mut p, nonce, aad, plain) }
+    signet.cipher.AesSivCtr.ctr32_le_siv_xor(c, tag, plain, mut dst, in_place)?
+    signet.Tag16.from_bytes(tag)
+}
+
+priv fn gcmsiv_open<T: signet.cipher.AesBlock + signet.cipher.AesSivCtr>(mut c: T, mut p: Polyval, nonce: [u8; 12], aad: [u8], ct: [u8], tag: [u8; 16], mut dst: [u8], in_place: bool) -> () fails { signet.Error } {
+    defer p.wipe()
+    defer signet.cipher.AesBlock.wipe(mut c)
+    let n = if in_place { dst.len() } else { ct.len() }
+    signet.cipher.AesSivCtr.ctr32_le_siv_xor(c, tag, ct, mut dst, in_place)?
+    let expected = gcmsiv_tag(c, mut p, nonce, aad, dst[0..n])
+    let valid = signet.ct.eq16(expected, tag)
+    signet.wipe(mut expected)
+    if !valid {
+        signet.wipe(mut dst)
+        fail signet.Error.AuthFailed
+    }
+}
+
+pub fn aes128_gcm_siv_seal(key: [u8; 16], nonce: [u8; 12], aad: [u8], plain: [u8], mut ct_out: [u8]) -> signet.Tag16 fails { signet.Error } {
+    gcmsiv_check(aad.len(), plain.len(), ct_out.len())?
+    let (p, c) = gcmsiv_key128(key, nonce)
+    gcmsiv_seal(mut c, mut p, nonce, aad, plain, mut ct_out, false)?
+}
+
+pub fn aes128_gcm_siv_seal_in_place(key: [u8; 16], nonce: [u8; 12], aad: [u8], mut buf: [u8]) -> signet.Tag16 fails { signet.Error } {
+    gcmsiv_check(aad.len(), buf.len(), buf.len())?
+    let (p, c) = gcmsiv_key128(key, nonce)
+    gcmsiv_seal(mut c, mut p, nonce, aad, [0u8], mut buf, true)?
+}
+
+pub fn aes128_gcm_siv_open(key: [u8; 16], nonce: [u8; 12], aad: [u8], ct: [u8], tag: [u8; 16], mut plain_out: [u8]) -> () fails { signet.Error } {
+    gcmsiv_check(aad.len(), ct.len(), plain_out.len())?
+    let (p, c) = gcmsiv_key128(key, nonce)
+    gcmsiv_open(mut c, mut p, nonce, aad, ct, tag, mut plain_out, false)?
+}
+
+pub fn aes128_gcm_siv_open_in_place(key: [u8; 16], nonce: [u8; 12], aad: [u8], mut buf: [u8], tag: [u8; 16]) -> () fails { signet.Error } {
+    gcmsiv_check(aad.len(), buf.len(), buf.len())?
+    let (p, c) = gcmsiv_key128(key, nonce)
+    gcmsiv_open(mut c, mut p, nonce, aad, [0u8], tag, mut buf, true)?
+}
+
+pub fn aes256_gcm_siv_seal(key: [u8; 32], nonce: [u8; 12], aad: [u8], plain: [u8], mut ct_out: [u8]) -> signet.Tag16 fails { signet.Error } {
+    gcmsiv_check(aad.len(), plain.len(), ct_out.len())?
+    let (p, c) = gcmsiv_key256(key, nonce)
+    gcmsiv_seal(mut c, mut p, nonce, aad, plain, mut ct_out, false)?
+}
+
+pub fn aes256_gcm_siv_seal_in_place(key: [u8; 32], nonce: [u8; 12], aad: [u8], mut buf: [u8]) -> signet.Tag16 fails { signet.Error } {
+    gcmsiv_check(aad.len(), buf.len(), buf.len())?
+    let (p, c) = gcmsiv_key256(key, nonce)
+    gcmsiv_seal(mut c, mut p, nonce, aad, [0u8], mut buf, true)?
+}
+
+pub fn aes256_gcm_siv_open(key: [u8; 32], nonce: [u8; 12], aad: [u8], ct: [u8], tag: [u8; 16], mut plain_out: [u8]) -> () fails { signet.Error } {
+    gcmsiv_check(aad.len(), ct.len(), plain_out.len())?
+    let (p, c) = gcmsiv_key256(key, nonce)
+    gcmsiv_open(mut c, mut p, nonce, aad, ct, tag, mut plain_out, false)?
+}
+
+pub fn aes256_gcm_siv_open_in_place(key: [u8; 32], nonce: [u8; 12], aad: [u8], mut buf: [u8], tag: [u8; 16]) -> () fails { signet.Error } {
+    gcmsiv_check(aad.len(), buf.len(), buf.len())?
+    let (p, c) = gcmsiv_key256(key, nonce)
+    gcmsiv_open(mut c, mut p, nonce, aad, [0u8], tag, mut buf, true)?
+}

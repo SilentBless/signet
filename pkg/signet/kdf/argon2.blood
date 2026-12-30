@@ -1,0 +1,216 @@
+namespace signet.kdf
+
+/// Argon2i uses data-independent memory addresses. Argon2d and part of Argon2id use data-dependent addresses.
+@derive(Copy, Eq, Show)
+pub enum Argon2Variant { Argon2d, Argon2i, Argon2id }
+
+@derive(Copy, Eq, Show)
+pub struct Argon2Params {
+    pub variant: Argon2Variant,
+    pub mem_kib: u32,
+    pub passes: u32,
+    pub lanes: u32
+}
+
+pub fn Argon2Params.recommended() -> Argon2Params {
+    Argon2Params { variant: .Argon2id, mem_kib: 65536, passes: 3, lanes: 4 }
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn argon2_add(x: simd<u64, 4>, y: simd<u64, 4>) -> simd<u64, 4> {
+    let mask = std.simd.u64x4.splat(0xffffffffu64)
+    let product = (x & mask) * (y & mask)
+    x + y + product + product
+}
+
+@inline(always)
+priv fn argon2_mix(mut a: simd<u64, 4>, mut b: simd<u64, 4>, mut c: simd<u64, 4>, mut d: simd<u64, 4>) {
+    a = argon2_add(a, b)
+    d = std.simd.u64x4.rotate_right(d ^ a, 32)
+    c = argon2_add(c, d)
+    b = std.simd.u64x4.rotate_right(b ^ c, 24)
+    a = argon2_add(a, b)
+    d = std.simd.u64x4.rotate_right(d ^ a, 16)
+    c = argon2_add(c, d)
+    b = std.simd.u64x4.rotate_right(b ^ c, 63)
+}
+
+@inline(always)
+priv fn argon2_shift(x: simd<u64, 4>, n: u64) -> simd<u64, 4> {
+    let v = std.simd.u64x4.to_array(x)
+    std.simd.u64x4.from_array([v[n], v[(n + 1) & 3], v[(n + 2) & 3], v[(n + 3) & 3]])
+}
+
+@inline(always)
+priv fn argon2_load(x: [u64], i: u64, step: u64) -> simd<u64, 4> {
+    std.simd.u64x4.from_array([x[i], x[i + 1], x[i + step], x[i + step + 1]])
+}
+
+@inline(always)
+priv fn argon2_store(mut x: [u64], i: u64, step: u64, v: simd<u64, 4>) {
+    let w = std.simd.u64x4.to_array(v)
+    x[i] = w[0]
+    x[i + 1] = w[1]
+    x[i + step] = w[2]
+    x[i + step + 1] = w[3]
+}
+
+@inline
+priv fn argon2_round(mut x: [u64], i: u64, step: u64) {
+    let a = argon2_load(x, i, step)
+    let b = argon2_load(x, i + 2 * step, step)
+    let c = argon2_load(x, i + 4 * step, step)
+    let d = argon2_load(x, i + 6 * step, step)
+    argon2_mix(mut a, mut b, mut c, mut d)
+    b = argon2_shift(b, 1)
+    c = argon2_shift(c, 2)
+    d = argon2_shift(d, 3)
+    argon2_mix(mut a, mut b, mut c, mut d)
+    argon2_store(mut x, i, step, a)
+    argon2_store(mut x, i + 2 * step, step, argon2_shift(b, 3))
+    argon2_store(mut x, i + 4 * step, step, argon2_shift(c, 2))
+    argon2_store(mut x, i + 6 * step, step, argon2_shift(d, 1))
+}
+
+priv fn argon2_permute(mut x: [u64]) {
+    for i in 0..8 { argon2_round(mut x, 16 * i, 2) }
+    for i in 0..8 { argon2_round(mut x, 2 * i, 16) }
+}
+
+priv fn argon2_address(mut input: [u64], mut address: [u64], mut scratch: [u64]) {
+    input[6] += 1
+    for i in 0..128 { address[i] = input[i] }
+    argon2_permute(mut address)
+    for i in 0..128 {
+        address[i] ^= input[i]
+        scratch[i] = address[i]
+    }
+    argon2_permute(mut address)
+    for i in 0..128 { address[i] ^= scratch[i] }
+}
+
+@inline(always)
+priv fn argon2_sub_mod(x: u64, modulus: u64) -> u64 {
+    x - (modulus & signet.ct.mask_u64(signet.ct.ge_u64(x, modulus)))
+}
+
+priv fn argon2_reference(j: u64, pass: u64, slice: u64, lane: u64, i: u64, lanes: u64, inv: u64, segment: u64) -> u64 {
+    let length = 4 * segment
+    let upper = j >> 32
+    // inv = floor(2^32 / lanes): the estimated quotient is at most one too small.
+    let ref_lane = if pass == 0 && slice == 0 { lane } else {
+        argon2_sub_mod(upper - (((upper * inv) >> 32) * lanes), lanes)
+    }
+    let base = if pass == 0 { slice * segment } else { length - segment }
+    // Only the current lane can include earlier blocks from this segment.
+    let area = if i == 0 { base - 1 } else { base + (i - 1) * signet.ct.eq_u64(lane, ref_lane) }
+    let low = j & 0xffffffffu64
+    let relative = area - 1 - ((area * ((low * low) >> 32)) >> 32)
+    let start = if pass == 0 { 0u64 } else { ((slice + 1) & 3) * segment }
+    ref_lane * length + argon2_sub_mod(start + relative, length)
+}
+
+priv fn argon2_segment(mut memory: [u64], pass: u64, slice: u64, lane: u64, lanes: u64, segment: u64, passes: u64, kind: u64) {
+    let input = [0u64; 128]
+    let address = [0u64; 128]
+    let scratch = [0u64; 128]
+    defer signet.wipe_u64(mut scratch)
+    defer signet.wipe_u64(mut address)
+    let length = 4 * segment
+    let independent = kind == 1 || (kind == 2 && pass == 0 && slice < 2)
+    let first = if pass == 0 && slice == 0 { 2u64 } else { 0u64 }
+    if independent {
+        input[0] = pass
+        input[1] = lane
+        input[2] = slice
+        input[3] = lanes * length
+        input[4] = passes
+        input[5] = kind
+        if first != 0 { argon2_address(mut input, mut address, mut scratch) }
+    }
+    let inv = 0x100000000u64 / lanes
+    for i in first..segment {
+        let col = slice * segment + i
+        let dst = (lane * length + col) * 128
+        let prev = if col == 0 { dst + (length - 1) * 128 } else { dst - 128 }
+        let j = if independent {
+            if (i & 127) == 0 { argon2_address(mut input, mut address, mut scratch) }
+            address[i & 127]
+        } else { memory[prev] }
+        let src = argon2_reference(j, pass, slice, lane, i, lanes, inv, segment) * 128
+        for k in 0..128 { scratch[k] = memory[prev + k] ^ memory[src + k] }
+        if pass == 0 {
+            for k in 0..128 { memory[dst + k] = scratch[k] }
+        } else {
+            for k in 0..128 { memory[dst + k] ^= scratch[k] }
+        }
+        argon2_permute(mut scratch)
+        for k in 0..128 { memory[dst + k] ^= scratch[k] }
+    }
+}
+
+priv fn argon2_word(mut h: signet.hash.Blake2b, v: u32) {
+    let encoded = [0u8; 4]
+    std.bytes.store_u32_le_slice(mut encoded, 0, v)
+    h.update(encoded)
+}
+
+priv fn argon2_field(mut h: signet.hash.Blake2b, field: [u8]) {
+    argon2_word(mut h, field.len().to_u32())
+    h.update(field)
+}
+
+pub fn argon2_derive(params: Argon2Params, password: [u8], salt: [u8], secret: [u8], ad: [u8], mut tag_out: [u8]) -> () fails { signet.Error } {
+    let lanes = params.lanes.to_u64()
+    let m = params.mem_kib.to_u64()
+    if lanes == 0 || lanes > 0xffffff || params.passes == 0 || m < 8 * lanes || salt.len() < 8 || tag_out.len() < 4 { fail signet.Error.InvalidLength }
+    if (tag_out.len() | password.len() | salt.len() | secret.len() | ad.len()) > 0xffffffffu64 { fail signet.Error.InvalidLength }
+    let kind = match params.variant { .Argon2d => 0u32, .Argon2i => 1u32, .Argon2id => 2u32 }
+    let segment = m / (4 * lanes)
+    let length = segment * 4
+    let words = length * lanes * 128
+    // Flat storage keeps each lane's [u64; 128] blocks contiguous.
+    let memory: Vec<u64> = Vec.with_capacity(words)
+    for _ in 0..words { memory.push(0u64) }
+    defer signet.wipe_u64(mut memory)
+    let h = signet.hash.Blake2b.new512()
+    for v in [params.lanes, tag_out.len().to_u32(), params.mem_kib, params.passes, 0x13u32, kind] { argon2_word(mut h, v) }
+    argon2_field(mut h, password)
+    argon2_field(mut h, salt)
+    argon2_field(mut h, secret)
+    argon2_field(mut h, ad)
+    let digest = h.finalize512()
+    h.wipe()
+    let seed = [0u8; 72]
+    defer signet.wipe(mut seed)
+    for i in 0..64 { seed[i] = digest[i] }
+    signet.wipe(mut digest)
+    let bytes = [0u8; 1024]
+    defer signet.wipe(mut bytes)
+    for lane in 0..lanes {
+        std.bytes.store_u32_le_slice(mut seed, 68, lane.to_u32())
+        for col in 0..2 {
+            std.bytes.store_u32_le_slice(mut seed, 64, col.to_u32())
+            signet.hash.blake2b_long(seed, mut bytes)?
+            let pos = (lane * length + col) * 128
+            for i in 0..128 { memory[pos + i] = std.bytes.load_u64_le(bytes, i * 8) }
+        }
+    }
+    for pass in 0..params.passes.to_u64() {
+        for slice in 0..4 {
+            for lane in 0..lanes { argon2_segment(mut memory, pass, slice, lane, lanes, segment, params.passes.to_u64(), kind.to_u64()) }
+        }
+    }
+    for i in 0..128 {
+        let word = 0u64
+        for lane in 0..lanes { word ^= memory[((lane + 1) * length - 1) * 128 + i] }
+        std.bytes.store_u64_le_slice(mut bytes, i * 8, word)
+    }
+    signet.hash.blake2b_long(bytes, mut tag_out)?
+}
+
+pub fn argon2id(password: [u8], salt: [u8], mem_kib: u32, passes: u32, lanes: u32, mut tag_out: [u8]) -> () fails { signet.Error } {
+    let params = Argon2Params { variant: .Argon2id, mem_kib, passes, lanes }
+    argon2_derive(params, password, salt, b"", b"", mut tag_out)?
+}

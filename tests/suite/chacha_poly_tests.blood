@@ -1,0 +1,199 @@
+namespace suite.chacha_poly
+
+priv fn chacha_key() -> [u8; 32] {
+    let key = [0u8; 32]
+    for i in 0..32 { key[i] = i.to_u8() }
+    key
+}
+
+test "RFC 8439 section 2.3.2 block" {
+    let nonce = [0u8; 12]
+    nonce[3] = 9u8
+    nonce[7] = 0x4au8
+    let block = signet.cipher.chacha20_block(chacha_key(), 1u32, nonce)
+    let expected = signet.encoding.hex_decode_alloc(b"10f1e7e4d13b5915500fdd1fa32071c4c7d1f4c733c068030422aa9ac3d46c4ed2826446079faa0914c2d705d98b02a2b5129cd1de164eb9cbd083e8a2503c4e")?
+    assert block.eq(expected.view_of())
+}
+
+priv const CHACHA_PLAIN: [u8; 114] = b"Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it."
+
+test "RFC 8439 section 2.4.2 encryption" {
+    let nonce = [0u8; 12]
+    nonce[7] = 0x4au8
+    let out = [0u8; 114]
+    signet.cipher.chacha20_xor(chacha_key(), 1u32, nonce, CHACHA_PLAIN, mut out)?
+    let expected = signet.encoding.hex_decode_alloc(b"6e2e359a2568f98041ba0728dd0d6981e97e7aec1d4360c20a27afccfd9fae0bf91b65c5524733ab8f593dabcd62b3571639d624e65152ab8f530c359f0861d807ca0dbf500d6a6156a38e088a22b65e52bc514d16ccf806818ce91ab77937365af90bbf74a35be6b40b8eedf2785e42874d")?
+    assert out.eq(expected.view_of())
+}
+
+test "transposed ChaCha20 matches block-by-block through the last counter" {
+    let key = chacha_key()
+    let nonce = [0x81u8; 12]
+    let input = [0u8; 1500]
+    for i in 0..1500 { input[i] = i.to_u8() }
+    let out = [0u8; 1500]
+    let start = 0xffffffe8u32
+    signet.cipher.chacha20_xor(key, start, nonce, input, mut out)?
+    for i in 0..24 {
+        let block = signet.cipher.chacha20_block(key, start + i.to_u32(), nonce)
+        let at = i * 64u64
+        let n = if i == 23u64 { 28u64 } else { 64u64 }
+        for j in 0..n { assert out[at + j] == (input[at + j] ^ block[j]) }
+    }
+    signet.cipher.chacha20_xor_in_place(key, start, nonce, mut out)?
+    assert out.eq(input)
+    assert (try signet.cipher.chacha20_xor_in_place(key, start + 1u32, nonce, mut out)) is .Err(.LimitExceeded)
+    assert out.eq(input)
+}
+
+test "HChaCha20 draft section 2.2.1" {
+    let nonce = [0u8; 16]
+    let _ = signet.encoding.hex_decode(b"000000090000004a0000000031415927", mut nonce)?
+    let expected = signet.encoding.hex_decode_alloc(b"82413b4227b27bfed30e42508a877d73a0f9e4d58a74a853c12ec41326d3ecdc")?
+    assert signet.cipher.hchacha20(chacha_key(), nonce).eq(expected.view_of())
+}
+
+test "RFC 8439 section 2.5.2 Poly1305 for every streaming split" {
+    let key = [0u8; 32]
+    let _ = signet.encoding.hex_decode(b"85d6be7857556d337f4452fe42d506a80103808afb0db2fd4abff6af4149f51b", mut key)?
+    let msg = b"Cryptographic Forum Research Group"
+    let tag = signet.encoding.hex_decode_alloc(b"a8061dc1305136c6c22b8baf0c0127a9")?
+    for cut in 0..35 {
+        let p = signet.mac.Poly1305.new(key)
+        p.update(msg[0..cut])
+        p.update(msg[cut..34])
+        p.finalize().verify(tag.view_of())?
+    }
+}
+
+priv fn chacha_poly_vector(k: [u8], m: [u8], t: [u8]) -> () fails { signet.Error } {
+    let key = [0u8; 32]
+    let _ = signet.encoding.hex_decode(k, mut key)?
+    let msg = signet.encoding.hex_decode_alloc(m)?
+    let tag = signet.encoding.hex_decode_alloc(t)?
+    signet.mac.poly1305(key, msg.view_of()).verify(tag.view_of())?
+}
+
+test "RFC 8439 appendix A.3 carry and reduction vectors 5 to 11" {
+    chacha_poly_vector(b"0200000000000000000000000000000000000000000000000000000000000000", b"ffffffffffffffffffffffffffffffff", b"03000000000000000000000000000000")?
+    chacha_poly_vector(b"02000000000000000000000000000000ffffffffffffffffffffffffffffffff", b"02000000000000000000000000000000", b"03000000000000000000000000000000")?
+    chacha_poly_vector(b"0100000000000000000000000000000000000000000000000000000000000000", b"fffffffffffffffffffffffffffffffff0ffffffffffffffffffffffffffffff11000000000000000000000000000000", b"05000000000000000000000000000000")?
+    chacha_poly_vector(b"0100000000000000000000000000000000000000000000000000000000000000", b"fffffffffffffffffffffffffffffffffbfefefefefefefefefefefefefefefe01010101010101010101010101010101", b"00000000000000000000000000000000")?
+    chacha_poly_vector(b"0200000000000000000000000000000000000000000000000000000000000000", b"fdffffffffffffffffffffffffffffff", b"faffffffffffffffffffffffffffffff")?
+    chacha_poly_vector(b"0100000000000000040000000000000000000000000000000000000000000000", b"e33594d7505e43b900000000000000003394d7505e4379cd01000000000000000000000000000000000000000000000001000000000000000000000000000000", b"14000000000000005500000000000000")?
+    chacha_poly_vector(b"0100000000000000040000000000000000000000000000000000000000000000", b"e33594d7505e43b900000000000000003394d7505e4379cd010000000000000000000000000000000000000000000000", b"13000000000000000000000000000000")?
+}
+
+test "RFC 8439 section 2.8.2 authenticated encryption and failed-open erasure" {
+    let key = [0u8; 32]
+    for i in 0..32 { key[i] = (128u64 + i).to_u8() }
+    let nonce = [0u8; 12]
+    let _ = signet.encoding.hex_decode(b"070000004041424344454647", mut nonce)?
+    let aad = signet.encoding.hex_decode_alloc(b"50515253c0c1c2c3c4c5c6c7")?
+    let ct = signet.encoding.hex_decode_alloc(b"d31a8d34648e60db7b86afbc53ef7ec2a4aded51296e08fea9e2b5a736ee62d63dbea45e8ca9671282fafb69da92728b1a71de0a9e060b2905d6a5b67ecd3b3692ddbd7f2d778b8c9803aee328091b58fab324e4fad675945585808b4831d7bc3ff4def08e4b7a9de576d26586cec64b6116")?
+    let tag = [0u8; 16]
+    let _ = signet.encoding.hex_decode(b"1ae10b594f09e26a7e902ecbd0600691", mut tag)?
+    let out = [0u8; 114]
+    let actual = signet.aead.chacha20_poly1305_seal(key, nonce, aad.view_of(), CHACHA_PLAIN, mut out)?
+    actual.verify(tag)?
+    assert out.eq(ct.view_of())
+    signet.aead.chacha20_poly1305_open_in_place(key, nonce, aad.view_of(), mut out, tag)?
+    assert out.eq(CHACHA_PLAIN)
+    let inplace = signet.aead.chacha20_poly1305_seal_in_place(key, nonce, aad.view_of(), mut out)?
+    inplace.verify(tag)?
+    assert out.eq(ct.view_of())
+    let plain = [0x7fu8; 120]
+    signet.aead.chacha20_poly1305_open(key, nonce, aad.view_of(), out, tag, mut plain)?
+    assert plain[0..114].eq(CHACHA_PLAIN)
+    assert plain[114] == 0x7fu8
+    tag[15] ^= 0x80u8
+    assert (try signet.aead.chacha20_poly1305_open(key, nonce, aad.view_of(), out, tag, mut plain)) is .Err(.AuthFailed)
+    assert plain.eq([0u8; 120])
+    assert (try signet.aead.chacha20_poly1305_open_in_place(key, nonce, aad.view_of(), mut out, tag)) is .Err(.AuthFailed)
+    assert out.eq([0u8; 114])
+}
+
+test "XChaCha draft A.3.1 authenticated encryption and failed-open erasure" {
+    let key = [0u8; 32]
+    for i in 0..32 { key[i] = (128u64 + i).to_u8() }
+    let nonce = [0u8; 24]
+    let _ = signet.encoding.hex_decode(b"404142434445464748494a4b4c4d4e4f5051525354555657", mut nonce)?
+    let aad = signet.encoding.hex_decode_alloc(b"50515253c0c1c2c3c4c5c6c7")?
+    let ct = signet.encoding.hex_decode_alloc(b"bd6d179d3e83d43b9576579493c0e939572a1700252bfaccbed2902c21396cbb731c7f1b0b4aa6440bf3a82f4eda7e39ae64c6708c54c216cb96b72e1213b4522f8c9ba40db5d945b11b69b982c1bb9e3f3fac2bc369488f76b2383565d3fff921f9664c97637da9768812f615c68b13b52e")?
+    let tag = [0u8; 16]
+    let _ = signet.encoding.hex_decode(b"c0875924c1c7987947deafd8780acf49", mut tag)?
+    let out = [0u8; 114]
+    signet.cipher.xchacha20_xor(key, 1u32, nonce, CHACHA_PLAIN, mut out)?
+    assert out.eq(ct.view_of())
+    signet.cipher.xchacha20_xor_in_place(key, 1u32, nonce, mut out)?
+    assert out.eq(CHACHA_PLAIN)
+    let actual = signet.aead.xchacha20_poly1305_seal(key, nonce, aad.view_of(), CHACHA_PLAIN, mut out)?
+    actual.verify(tag)?
+    assert out.eq(ct.view_of())
+    signet.aead.xchacha20_poly1305_open_in_place(key, nonce, aad.view_of(), mut out, tag)?
+    assert out.eq(CHACHA_PLAIN)
+    let inplace = signet.aead.xchacha20_poly1305_seal_in_place(key, nonce, aad.view_of(), mut out)?
+    inplace.verify(tag)?
+    assert out.eq(ct.view_of())
+    let plain = [0x7fu8; 120]
+    signet.aead.xchacha20_poly1305_open(key, nonce, aad.view_of(), out, tag, mut plain)?
+    assert plain[0..114].eq(CHACHA_PLAIN)
+    assert plain[114] == 0x7fu8
+    tag[15] ^= 0x80u8
+    assert (try signet.aead.xchacha20_poly1305_open(key, nonce, aad.view_of(), out, tag, mut plain)) is .Err(.AuthFailed)
+    assert plain.eq([0u8; 120])
+    assert (try signet.aead.xchacha20_poly1305_open_in_place(key, nonce, aad.view_of(), mut out, tag)) is .Err(.AuthFailed)
+    assert out.eq([0u8; 114])
+}
+
+test "SipHash reference vectors and streaming boundaries" {
+    let data = [0u8; 63]
+    let key = [0u8; 16]
+    for i in 0..63 { data[i] = i.to_u8() }
+    for i in 0..16 { key[i] = i.to_u8() }
+    assert signet.mac.siphash13(key, data[0..0]) == 0xabac0158050fc4dcu64
+    let sizes = [0u64, 1u64, 7u64, 8u64, 15u64, 63u64]
+    let tags = [0x726fdb47dd0e0e31u64, 0x74f839c593dc67fdu64, 0xab0200f58b01d137u64, 0x93f5f5799a932462u64, 0xa129ca6149be45e5u64, 0x958a324ceb064572u64]
+    let wide = signet.encoding.hex_decode_alloc(b"a3817f04ba25a8e66df67214c7550293da87c1d86b99af44347659119b22fc45a1f1ebbed8dbc153c0b84aa61ff082393b62a9ba6258f5610f83e264f31497b45493e99933b0a8117e08ec0f97cfc3d95150d1772f50834a503e069a973fbd7c")?
+    for i in 0..6 {
+        let n = sizes[i]
+        let msg = data[0..n]
+        assert signet.mac.siphash24(key, msg) == tags[i]
+        assert signet.mac.siphash24_128(key, msg).eq(wide.view_of()[(16u64 * i)..(16u64 * i + 16u64)])
+        let tag13 = signet.mac.siphash13(key, msg)
+        for cut in 0..(n + 1u64) {
+            let a = signet.mac.SipHash24.new(key)
+            let b = signet.mac.SipHash13.new(key)
+            a.update(msg[0..cut])
+            b.update(msg[0..cut])
+            a.update(msg[cut..n])
+            b.update(msg[cut..n])
+            assert a.finalize() == tags[i]
+            assert b.finalize() == tag13
+        }
+    }
+}
+
+test "ChaCha20 DRBG rotates its key across batches and calls" {
+    let seed = chacha_key()
+    let nonce = [0u8; 12]
+    let first = signet.cipher.chacha20_block(seed, 0u32, nonce)
+    let next = [0u8; 32]
+    for i in 0..32 { next[i] = first[i] }
+    let second = signet.cipher.chacha20_block(next, 0u32, nonce)
+    let rng = signet.drbg.ChaCha20Drbg.from_seed(seed)
+    let data = [0u8; 768]
+    rng.fill(mut data)
+    assert data[0..32].eq(first[32..64])
+    assert data[736..768].eq(second[32..64])
+    let replica = signet.drbg.ChaCha20Drbg.from_seed(seed)
+    let repeated = [0u8; 768]
+    replica.fill(mut repeated)
+    assert data.eq(repeated)
+    assert rng.next_u64() == replica.next_u64()
+    replica.reseed([0x42u8; 32])
+    assert rng.next_u64() != replica.next_u64()
+    rng.wipe()
+    let zero = signet.drbg.ChaCha20Drbg.from_seed([0u8; 32])
+    assert rng.next_u64() == zero.next_u64()
+}

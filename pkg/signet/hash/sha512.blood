@@ -1,0 +1,252 @@
+namespace signet.hash
+
+pub const SHA512_BLOCK_LEN: u64 = 128u64
+pub const SHA512_OUT_LEN: u64 = 64u64
+pub const SHA384_OUT_LEN: u64 = 48u64
+pub const SHA512_256_OUT_LEN: u64 = 32u64
+
+priv const sha512_K: [u64; 80] = [0x428a2f98d728ae22u64, 0x7137449123ef65cdu64, 0xb5c0fbcfec4d3b2fu64, 0xe9b5dba58189dbbcu64, 0x3956c25bf348b538u64, 0x59f111f1b605d019u64, 0x923f82a4af194f9bu64, 0xab1c5ed5da6d8118u64, 0xd807aa98a3030242u64, 0x12835b0145706fbeu64, 0x243185be4ee4b28cu64, 0x550c7dc3d5ffb4e2u64, 0x72be5d74f27b896fu64, 0x80deb1fe3b1696b1u64, 0x9bdc06a725c71235u64, 0xc19bf174cf692694u64, 0xe49b69c19ef14ad2u64, 0xefbe4786384f25e3u64, 0x0fc19dc68b8cd5b5u64, 0x240ca1cc77ac9c65u64, 0x2de92c6f592b0275u64, 0x4a7484aa6ea6e483u64, 0x5cb0a9dcbd41fbd4u64, 0x76f988da831153b5u64, 0x983e5152ee66dfabu64, 0xa831c66d2db43210u64, 0xb00327c898fb213fu64, 0xbf597fc7beef0ee4u64, 0xc6e00bf33da88fc2u64, 0xd5a79147930aa725u64, 0x06ca6351e003826fu64, 0x142929670a0e6e70u64, 0x27b70a8546d22ffcu64, 0x2e1b21385c26c926u64, 0x4d2c6dfc5ac42aedu64, 0x53380d139d95b3dfu64, 0x650a73548baf63deu64, 0x766a0abb3c77b2a8u64, 0x81c2c92e47edaee6u64, 0x92722c851482353bu64, 0xa2bfe8a14cf10364u64, 0xa81a664bbc423001u64, 0xc24b8b70d0f89791u64, 0xc76c51a30654be30u64, 0xd192e819d6ef5218u64, 0xd69906245565a910u64, 0xf40e35855771202au64, 0x106aa07032bbd1b8u64, 0x19a4c116b8d2d0c8u64, 0x1e376c085141ab53u64, 0x2748774cdf8eeb99u64, 0x34b0bcb5e19b48a8u64, 0x391c0cb3c5c95a63u64, 0x4ed8aa4ae3418acbu64, 0x5b9cca4f7763e373u64, 0x682e6ff3d6b2b8a3u64, 0x748f82ee5defb2fcu64, 0x78a5636f43172f60u64, 0x84c87814a1f0ab72u64, 0x8cc702081a6439ecu64, 0x90befffa23631e28u64, 0xa4506cebde82bde9u64, 0xbef9a3f7b2c67915u64, 0xc67178f2e372532bu64, 0xca273eceea26619cu64, 0xd186b8c721c0c207u64, 0xeada7dd6cde0eb1eu64, 0xf57d4f7fee6ed178u64, 0x06f067aa72176fbau64, 0x0a637dc5a2c898a6u64, 0x113f9804bef90daeu64, 0x1b710b35131c471bu64, 0x28db77f523047d84u64, 0x32caab7b40c72493u64, 0x3c9ebe0a15c9bebcu64, 0x431d67c49c100d4cu64, 0x4cc5d4becb3e42b6u64, 0x597f299cfc657e2au64, 0x5fcb6fab3ad6faecu64, 0x6c44198c4a475817u64]
+
+pub struct Sha512 {
+    priv state: [u64; 8],
+    priv buffer: [u8; 128],
+    priv buf_len: u64,
+    priv bytes_lo: u64,
+    priv bytes_hi: u64,
+}
+
+pub fn Sha512.new() -> Sha512 {
+    Sha512 { state: [0x6a09e667f3bcc908u64, 0xbb67ae8584caa73bu64, 0x3c6ef372fe94f82bu64, 0xa54ff53a5f1d36f1u64, 0x510e527fade682d1u64, 0x9b05688c2b3e6c1fu64, 0x1f83d9abfb41bd6bu64, 0x5be0cd19137e2179u64], buffer: [0u8; 128], buf_len: 0u64, bytes_lo: 0u64, bytes_hi: 0u64 }
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn sha512_round(a: u64, b: u64, c: u64, mut d: u64, e: u64, f: u64, g: u64, mut h: u64, wk: u64) {
+    let t = h + (e.rotate_right(14u64) ^ e.rotate_right(18u64) ^ e.rotate_right(41u64)) + (g ^ (e & (f ^ g))) + wk
+    d += t
+    h = t + (a.rotate_right(28u64) ^ a.rotate_right(34u64) ^ a.rotate_right(39u64)) + ((a & (b ^ c)) ^ (b & c))
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn sha512_slide(a: simd<u64, 2>, b: simd<u64, 2>) -> simd<u64, 2> {
+    let x = std.simd.u64x2.to_array(a)
+    let y = std.simd.u64x2.to_array(b)
+    std.simd.u64x2.from_array([x[1], y[0]])
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn sha512_step(a: simd<u64, 2>, b: simd<u64, 2>, c: simd<u64, 2>, d: simd<u64, 2>, last: simd<u64, 2>) -> simd<u64, 2> {
+    let x = sha512_slide(a, b)
+    let sum = a + sha512_slide(c, d) + (std.simd.u64x2.rotate_right(x, 1u64) ^ std.simd.u64x2.rotate_right(x, 8u64) ^ (x >> 7u64))
+    sum + (std.simd.u64x2.rotate_right(last, 19u64) ^ std.simd.u64x2.rotate_right(last, 61u64) ^ (last >> 6u64))
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn sha512_r16(mut w: [simd<u64, 2>; 8], mut a: u64, mut b: u64, mut c: u64, mut d: u64, mut e: u64, mut f: u64, mut g: u64, mut h: u64, base: u64, next: bool) {
+    let k0 = std.simd.u64x2.to_array(w[0] + std.simd.u64x2.load_slice(sha512_K, base))
+    sha512_round(a, b, c, mut d, e, f, g, mut h, k0[0])
+    sha512_round(h, a, b, mut c, d, e, f, mut g, k0[1])
+    if next { w[0] = sha512_step(w[0], w[1], w[4], w[5], w[7]) }
+    let k1 = std.simd.u64x2.to_array(w[1] + std.simd.u64x2.load_slice(sha512_K, base + 2))
+    sha512_round(g, h, a, mut b, c, d, e, mut f, k1[0])
+    sha512_round(f, g, h, mut a, b, c, d, mut e, k1[1])
+    if next { w[1] = sha512_step(w[1], w[2], w[5], w[6], w[0]) }
+    let k2 = std.simd.u64x2.to_array(w[2] + std.simd.u64x2.load_slice(sha512_K, base + 4))
+    sha512_round(e, f, g, mut h, a, b, c, mut d, k2[0])
+    sha512_round(d, e, f, mut g, h, a, b, mut c, k2[1])
+    if next { w[2] = sha512_step(w[2], w[3], w[6], w[7], w[1]) }
+    let k3 = std.simd.u64x2.to_array(w[3] + std.simd.u64x2.load_slice(sha512_K, base + 6))
+    sha512_round(c, d, e, mut f, g, h, a, mut b, k3[0])
+    sha512_round(b, c, d, mut e, f, g, h, mut a, k3[1])
+    if next { w[3] = sha512_step(w[3], w[4], w[7], w[0], w[2]) }
+    let k4 = std.simd.u64x2.to_array(w[4] + std.simd.u64x2.load_slice(sha512_K, base + 8))
+    sha512_round(a, b, c, mut d, e, f, g, mut h, k4[0])
+    sha512_round(h, a, b, mut c, d, e, f, mut g, k4[1])
+    if next { w[4] = sha512_step(w[4], w[5], w[0], w[1], w[3]) }
+    let k5 = std.simd.u64x2.to_array(w[5] + std.simd.u64x2.load_slice(sha512_K, base + 10))
+    sha512_round(g, h, a, mut b, c, d, e, mut f, k5[0])
+    sha512_round(f, g, h, mut a, b, c, d, mut e, k5[1])
+    if next { w[5] = sha512_step(w[5], w[6], w[1], w[2], w[4]) }
+    let k6 = std.simd.u64x2.to_array(w[6] + std.simd.u64x2.load_slice(sha512_K, base + 12))
+    sha512_round(e, f, g, mut h, a, b, c, mut d, k6[0])
+    sha512_round(d, e, f, mut g, h, a, b, mut c, k6[1])
+    if next { w[6] = sha512_step(w[6], w[7], w[2], w[3], w[5]) }
+    let k7 = std.simd.u64x2.to_array(w[7] + std.simd.u64x2.load_slice(sha512_K, base + 14))
+    sha512_round(c, d, e, mut f, g, h, a, mut b, k7[0])
+    sha512_round(b, c, d, mut e, f, g, h, mut a, k7[1])
+    if next { w[7] = sha512_step(w[7], w[0], w[3], w[4], w[6]) }
+}
+
+@overflow(wrap)
+priv fn sha512_compress(mut state: [u64; 8], block: [u8]) {
+    let w = [
+        std.simd.u64x2.from_array([std.bytes.load_u64_be(block, 0), std.bytes.load_u64_be(block, 8)]),
+        std.simd.u64x2.from_array([std.bytes.load_u64_be(block, 16), std.bytes.load_u64_be(block, 24)]),
+        std.simd.u64x2.from_array([std.bytes.load_u64_be(block, 32), std.bytes.load_u64_be(block, 40)]),
+        std.simd.u64x2.from_array([std.bytes.load_u64_be(block, 48), std.bytes.load_u64_be(block, 56)]),
+        std.simd.u64x2.from_array([std.bytes.load_u64_be(block, 64), std.bytes.load_u64_be(block, 72)]),
+        std.simd.u64x2.from_array([std.bytes.load_u64_be(block, 80), std.bytes.load_u64_be(block, 88)]),
+        std.simd.u64x2.from_array([std.bytes.load_u64_be(block, 96), std.bytes.load_u64_be(block, 104)]),
+        std.simd.u64x2.from_array([std.bytes.load_u64_be(block, 112), std.bytes.load_u64_be(block, 120)])
+    ]
+    let a = state[0]
+    let b = state[1]
+    let c = state[2]
+    let d = state[3]
+    let e = state[4]
+    let f = state[5]
+    let g = state[6]
+    let h = state[7]
+    sha512_r16(mut w, mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h, 0, true)
+    sha512_r16(mut w, mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h, 16, true)
+    sha512_r16(mut w, mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h, 32, true)
+    sha512_r16(mut w, mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h, 48, true)
+    sha512_r16(mut w, mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h, 64, false)
+    state[0] += a
+    state[1] += b
+    state[2] += c
+    state[3] += d
+    state[4] += e
+    state[5] += f
+    state[6] += g
+    state[7] += h
+}
+
+@overflow(wrap)
+pub fn Sha512.update(mut h: Sha512, data: [u8]) {
+    let old = h.bytes_lo
+    h.bytes_lo += data.len()
+    if h.bytes_lo < old { h.bytes_hi += 1u64 }
+    let at = 0u64
+    if h.buf_len > 0u64 {
+        while at < data.len() && h.buf_len < 128u64 {
+            h.buffer[h.buf_len] = data[at]
+            h.buf_len += 1u64
+            at += 1u64
+        }
+        if h.buf_len == 128u64 {
+            sha512_compress(mut h.state, h.buffer)
+            h.buf_len = 0u64
+        }
+    }
+    while data.len() - at >= 128u64 {
+        sha512_compress(mut h.state, data[at..at + 128u64])
+        at += 128u64
+    }
+    while at < data.len() {
+        h.buffer[h.buf_len] = data[at]
+        h.buf_len += 1u64
+        at += 1u64
+    }
+}
+
+@overflow(wrap)
+pub fn Sha512.finalize(x: Sha512) -> [u8; 64] {
+    let h = x.clone()
+    h.buffer[h.buf_len] = 0x80u8
+    h.buf_len += 1u64
+    if h.buf_len > 112u64 {
+        for i in h.buf_len..128u64 { h.buffer[i] = 0u8 }
+        sha512_compress(mut h.state, h.buffer)
+        h.buf_len = 0u64
+    }
+    for i in h.buf_len..112u64 { h.buffer[i] = 0u8 }
+    std.bytes.store_u64_be_slice(mut h.buffer, 112u64, (h.bytes_hi << 3) | (h.bytes_lo >> 61))
+    std.bytes.store_u64_be_slice(mut h.buffer, 120u64, h.bytes_lo << 3)
+    sha512_compress(mut h.state, h.buffer)
+    let out = [0u8; 64]
+    for i in 0..8u64 { std.bytes.store_u64_be_slice(mut out, i * 8u64, h.state[i]) }
+    h.wipe()
+    out
+}
+
+pub fn Sha512.finalize_into(h: Sha512, mut out: [u8]) fails { signet.Error } {
+    if out.len() < 64u64 { fail signet.Error.BufferTooSmall { required: 64u64 } }
+    let digest = h.finalize()
+    for i in 0..64u64 { out[i] = digest[i] }
+}
+
+pub fn Sha512.wipe(mut h: Sha512) {
+    signet.wipe_u64(mut h.state)
+    signet.wipe(mut h.buffer)
+    h.buf_len = 0u64
+    h.bytes_lo = 0u64
+    h.bytes_hi = 0u64
+}
+
+pub fn Sha512.reset(mut h: Sha512) { h = Sha512.new() }
+
+pub fn sha512(data: [u8]) -> [u8; 64] {
+    let h = Sha512.new()
+    h.update(data)
+    h.finalize()
+}
+
+pub struct Sha384 { priv inner: Sha512 }
+
+pub fn Sha384.new() -> Sha384 {
+    let inner = Sha512.new()
+    inner.state = [0xcbbb9d5dc1059ed8u64, 0x629a292a367cd507u64, 0x9159015a3070dd17u64, 0x152fecd8f70e5939u64, 0x67332667ffc00b31u64, 0x8eb44a8768581511u64, 0xdb0c2e0d64f98fa7u64, 0x47b5481dbefa4fa4u64]
+    Sha384 { inner: inner }
+}
+
+pub fn Sha384.update(mut h: Sha384, data: [u8]) { h.inner.update(data) }
+
+pub fn Sha384.finalize(h: Sha384) -> [u8; 48] {
+    let full = h.inner.finalize()
+    let out = [0u8; 48]
+    for i in 0..48u64 { out[i] = full[i] }
+    signet.wipe(mut full)
+    out
+}
+
+pub fn Sha384.finalize_into(h: Sha384, mut out: [u8]) fails { signet.Error } {
+    if out.len() < 48u64 { fail signet.Error.BufferTooSmall { required: 48u64 } }
+    let digest = h.finalize()
+    for i in 0..48u64 { out[i] = digest[i] }
+}
+
+pub fn Sha384.wipe(mut h: Sha384) { h.inner.wipe() }
+pub fn Sha384.reset(mut h: Sha384) { h = Sha384.new() }
+
+pub fn sha384(data: [u8]) -> [u8; 48] {
+    let h = Sha384.new()
+    h.update(data)
+    h.finalize()
+}
+
+pub struct Sha512_256 { priv inner: Sha512 }
+
+pub fn Sha512_256.new() -> Sha512_256 {
+    let inner = Sha512.new()
+    inner.state = [0x22312194fc2bf72cu64, 0x9f555fa3c84c64c2u64, 0x2393b86b6f53b151u64, 0x963877195940eabdu64, 0x96283ee2a88effe3u64, 0xbe5e1e2553863992u64, 0x2b0199fc2c85b8aau64, 0x0eb72ddc81c52ca2u64]
+    Sha512_256 { inner: inner }
+}
+
+pub fn Sha512_256.update(mut h: Sha512_256, data: [u8]) { h.inner.update(data) }
+
+pub fn Sha512_256.finalize(h: Sha512_256) -> [u8; 32] {
+    let full = h.inner.finalize()
+    let out = [0u8; 32]
+    for i in 0..32u64 { out[i] = full[i] }
+    signet.wipe(mut full)
+    out
+}
+
+pub fn Sha512_256.finalize_into(h: Sha512_256, mut out: [u8]) fails { signet.Error } {
+    if out.len() < 32u64 { fail signet.Error.BufferTooSmall { required: 32u64 } }
+    let digest = h.finalize()
+    for i in 0..32u64 { out[i] = digest[i] }
+}
+
+pub fn Sha512_256.wipe(mut h: Sha512_256) { h.inner.wipe() }
+pub fn Sha512_256.reset(mut h: Sha512_256) { h = Sha512_256.new() }
+
+pub fn sha512_256(data: [u8]) -> [u8; 32] {
+    let h = Sha512_256.new()
+    h.update(data)
+    h.finalize()
+}

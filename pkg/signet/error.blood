@@ -1,0 +1,15 @@
+namespace signet
+
+/// Uniform error set across Signet primitives and codecs.
+/// Authentication, padding, and signature verification failures collapse into `AuthFailed`
+/// and carry no input or secret bytes to avoid side-channel and padding oracles.
+@derive(Copy, Eq, Show)
+pub enum Error {
+    AuthFailed
+    InvalidKey
+    InvalidNonce
+    InvalidLength
+    BufferTooSmall { required: u64 }
+    InvalidEncoding
+    LimitExceeded
+}

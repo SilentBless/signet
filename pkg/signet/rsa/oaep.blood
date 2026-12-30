@@ -1,0 +1,64 @@
+namespace signet.rsa
+
+/// Encrypt with OAEP. The caller must supply a fresh, uniformly random seed for each encryption.
+pub fn rsa_oaep_encrypt(key: PublicKey, hash: signet.hash.Algorithm, mgf_hash: signet.hash.Algorithm, label: [u8], seed: [u8], msg: [u8], mut ct_out: [u8]) -> u64 fails { signet.Error } {
+    let size = key.modulus_len()
+    let hlen = hash.output_len()
+    if seed.len() != hlen || msg.len() > size - 2u64 * hlen - 2u64 { fail signet.Error.InvalidLength }
+    if ct_out.len() < size { fail signet.Error.BufferTooSmall { required: size } }
+    errdefer signet.wipe(mut ct_out)
+    let em = [0u8; 512]
+    let masked_seed = [0u8; 64]
+    defer signet.wipe(mut em)
+    defer signet.wipe(mut masked_seed)
+    let db_at = hlen + 1u64
+    signet.hash.digest_into(hash, label, mut em[db_at..size])?
+    let msg_at = size - msg.len()
+    em[msg_at - 1u64] = 1u8
+    for i in 0..msg.len() { em[msg_at + i] = msg[i] }
+    mgf1_xor(mgf_hash, seed, mut em[db_at..size])?
+    for i in 0..hlen { masked_seed[i] = seed[i] }
+    mgf1_xor(mgf_hash, em[db_at..size], mut masked_seed[0..hlen])?
+    for i in 0..hlen { em[1u64 + i] = masked_seed[i] }
+    em[0] = 0u8
+    rsa_ep_oaep_unchecked(key, em[0..size], mut ct_out)
+}
+
+/// Decrypt with OAEP. All ciphertext and padding failures return `AuthFailed` and clear `msg_out`.
+@overflow(wrap)
+pub fn rsa_oaep_decrypt(key: PrivateKey, hash: signet.hash.Algorithm, mgf_hash: signet.hash.Algorithm, label: [u8], ct: [u8], mut msg_out: [u8]) -> u64 fails { signet.Error } {
+    errdefer signet.wipe(mut msg_out)
+    let size = key.pk.modulus_len()
+    if ct.len() != size { fail signet.Error.AuthFailed }
+    let hlen = hash.output_len()
+    let db_at = hlen + 1u64
+    let em = [0u8; 512]
+    let seed = [0u8; 64]
+    let lhash = [0u8; 64]
+    defer signet.wipe(mut em)
+    defer signet.wipe(mut seed)
+    defer signet.wipe(mut lhash)
+    let rsa_ok = rsa_mont_private_bytes(key, ct, mut em[0..size])
+    signet.hash.digest_into(hash, label, mut lhash)?
+    for i in 0..hlen { seed[i] = em[1u64 + i] }
+    mgf1_xor(mgf_hash, em[db_at..size], mut seed[0..hlen])?
+    mgf1_xor(mgf_hash, seed[0..hlen], mut em[db_at..size])?
+
+    // Fold Y, lHash and every padding byte into one validity bit before releasing any plaintext.
+    let diff = em[0].to_u64()
+    for i in 0..hlen { diff |= (em[db_at + i] ^ lhash[i]).to_u64() }
+    let looking = 1u64
+    let msg_at = size
+    for i in db_at + hlen..size {
+        let zero = signet.ct.eq_u8(em[i], 0u8).to_u64()
+        let one = signet.ct.eq_u8(em[i], 1u8).to_u64()
+        diff |= looking & ((zero | one) ^ 1u64)
+        msg_at = signet.ct.select_u64(looking & one, i + 1u64, msg_at)
+        looking &= one ^ 1u64
+    }
+    let count = size - msg_at
+    let good = rsa_ok & signet.ct.is_zero_u64(diff | looking) & signet.ct.le_u64(count, msg_out.len())
+    if good == 0u64 { fail signet.Error.AuthFailed }
+    for i in 0..count { msg_out[i] = em[msg_at + i] }
+    count
+}

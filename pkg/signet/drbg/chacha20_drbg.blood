@@ -1,0 +1,69 @@
+namespace signet.drbg
+
+/// Copying this state duplicates its future output. Reseed after a copy or fork.
+@derive(Copy)
+pub struct ChaCha20Drbg { priv key: [u8; 32] }
+
+pub fn ChaCha20Drbg.zero() -> ChaCha20Drbg { ChaCha20Drbg { key: [0u8; 32] } }
+
+pub fn ChaCha20Drbg.init_slice(mut rng: ChaCha20Drbg, seed: [u8]) requires seed.len == 32u64 {
+    for i in 0..32u64 { rng.key[i] = seed[i] }
+}
+
+pub fn ChaCha20Drbg.from_seed(seed: [u8; 32]) -> ChaCha20Drbg { ChaCha20Drbg { key: seed } }
+
+pub fn ChaCha20Drbg.from_seed_slice(seed: [u8]) -> ChaCha20Drbg requires seed.len == 32u64 {
+    let rng = ChaCha20Drbg.zero()
+    rng.init_slice(seed)
+    rng
+}
+
+pub fn ChaCha20Drbg.wipe(mut rng: ChaCha20Drbg) { signet.wipe(mut rng.key) }
+
+pub fn ChaCha20Drbg.reseed(mut rng: ChaCha20Drbg, entropy: [u8; 32]) {
+    let zero_nonce = [0u8; 12]
+    let block = [0u8; 64]
+    signet.cipher.chacha20_block_into(rng.key, 0u32, zero_nonce, mut block)
+    rng.wipe()
+    for i in 0..32 { rng.key[i] = block[i] ^ entropy[i] }
+    signet.wipe(mut block)
+}
+
+pub fn ChaCha20Drbg.fill(mut rng: ChaCha20Drbg, mut dst: [u8]) {
+    let zero_nonce = [0u8; 12]
+    let first = [0u8; 64]
+    let old = [0u8; 32]
+    let at = 0u64
+    while at < dst.len() {
+        let remain = dst.len() - at
+        let n = if remain < 736u64 { remain } else { 736u64 }
+        // Reserve the first half-block for the next key. Never cache unused output.
+        for i in 0..32u64 { old[i] = rng.key[i] }
+        signet.cipher.chacha20_block_into(old, 0u32, zero_nonce, mut first)
+        rng.wipe()
+        for i in 0..32 { rng.key[i] = first[i] }
+        let take = if n < 32u64 { n } else { 32u64 }
+        for i in 0..take { dst[at + i] = first[32u64 + i] }
+        signet.wipe(mut first)
+        let used = take
+        let counter = 1u32
+        while used < n {
+            signet.cipher.chacha20_block_into(old, counter, zero_nonce, mut first)
+            let count = if n - used < 64u64 { n - used } else { 64u64 }
+            for i in 0..count { dst[at + used + i] = first[i] }
+            signet.wipe(mut first)
+            used += count
+            counter += 1u32
+        }
+        signet.wipe(mut old)
+        at += n
+    }
+}
+
+pub fn ChaCha20Drbg.next_u64(mut rng: ChaCha20Drbg) -> u64 {
+    let bytes = [0u8; 8]
+    rng.fill(mut bytes)
+    let value = std.bytes.load_u64_le(bytes, 0)
+    signet.wipe(mut bytes)
+    value
+}

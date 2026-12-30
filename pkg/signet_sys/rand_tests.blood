@@ -1,0 +1,15 @@
+namespace signet_sys
+
+test "OS random fills non-zero 32-byte buffers and linear SecretBox" {
+    provide { std.sys.Random.Live } {
+        let a = random_bytes32()?
+        let b = random_bytes32()?
+        assert !signet.ct.is_zero_bytes(a)
+        assert !signet.ct.eq32(a, b)
+
+        let sec = random_secret32()?
+        assert !signet.ct.is_zero_bytes(sec.expose())
+        assert "$sec" == "<REDACTED>"
+        sec.wipe()
+    }
+}

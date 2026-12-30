@@ -1,0 +1,786 @@
+namespace suite.hpke
+
+priv fn hpke_hex(h: [u8]) -> Vec<u8> fails { signet.Error } {
+    signet.encoding.hex_decode_alloc(h)?
+}
+
+test "RFC 9180 A.1.1 DHKEM(X25519, HKDF-SHA256) HKDF-SHA256 AES-128-GCM Base" {
+    let suite = signet.hpke.Suite.new(.DhkemX25519HkdfSha256, .HkdfSha256, .Aes128Gcm)
+    assert suite_ids_ok(suite, 0x0020u16, 0x0001u16, 0x0001u16)
+
+    let info = hpke_hex(b"4f6465206f6e2061204772656369616e2055726e")?
+    let ikm_e = hpke_hex(b"7268600d403fce431561aef583ee1613527cff655c1343f29812e66706df3234")?
+    let exp_pk_e = hpke_hex(b"37fda3567bdbd628e88668c3c8d7e97d1d1253b6d4ea6d44c150f741f1bf4431")?
+    let exp_sk_e = hpke_hex(b"52c4a758a802cd8b936eceea314432798d5baf2d7e9235dc084ab1b9cfa2f736")?
+    let ikm_r = hpke_hex(b"6db9df30aa07dd42ee5e8181afdb977e538f5e1fec8a06223f33f7013e525037")?
+    let exp_pk_r = hpke_hex(b"3948cfe0ad1ddb695d780e59077195da6c56506b027329794ab02bca80815c4d")?
+    let exp_sk_r = hpke_hex(b"4612c550263fc8ad58375df3f557aac531d26850903e55a9f23f21d8534e8ac8")?
+    let exp_ss = hpke_hex(b"fe0e18c9f024ce43799ae393c7e8fe8fce9d218875e8227b0187c04e7d2ea1fc")?
+    let exp_key = hpke_hex(b"4531685d41d65f03dc48f6b8302c05b0")?
+    let exp_bn = hpke_hex(b"56d890e5accaaf011cff4b7d")?
+    let exp_exporter = hpke_hex(b"45ff1c2e220db587171952c0592d5f5ebe103f1561a2614e38f2ffd47e99e3f8")?
+
+    let sk_e = [0u8; 32]
+    let pk_e = [0u8; 32]
+    let (n_ske, n_pke) = signet.hpke.derive_keypair(suite.kem, ikm_e.view_of(), mut sk_e, mut pk_e)?
+    assert n_ske == 32u64 && n_pke == 32u64
+    assert sk_e.eq(exp_sk_e.view_of())
+    assert pk_e.eq(exp_pk_e.view_of())
+
+    let sk_r = [0u8; 32]
+    let pk_r = [0u8; 32]
+    let _ = signet.hpke.derive_keypair(suite.kem, ikm_r.view_of(), mut sk_r, mut pk_r)?
+    assert sk_r.eq(exp_sk_r.view_of())
+    assert pk_r.eq(exp_pk_r.view_of())
+
+    let ss_enc = [0u8; 32]
+    let enc_kem = [0u8; 32]
+    let _ = signet.hpke.encap(suite.kem, pk_r, ikm_e.view_of(), mut ss_enc, mut enc_kem)?
+    assert ss_enc.eq(exp_ss.view_of())
+    assert enc_kem.eq(exp_pk_e.view_of())
+
+    let ss_dec = [0u8; 32]
+    let _ = signet.hpke.decap(suite.kem, enc_kem, sk_r, mut ss_dec)?
+    assert ss_dec.eq(exp_ss.view_of())
+
+    let enc = [0u8; 32]
+    let (s_ctx, n_enc) = signet.hpke.setup_base_sender(suite, pk_r, info.view_of(), ikm_e.view_of(), mut enc)?
+    assert n_enc == 32u64
+    assert enc.eq(exp_pk_e.view_of())
+    assert s_ctx.key_bytes().eq(exp_key.view_of())
+    assert s_ctx.base_nonce_bytes().eq(exp_bn.view_of())
+    assert s_ctx.exporter_secret_bytes().eq(exp_exporter.view_of())
+
+    let r_ctx = signet.hpke.setup_base_recipient(suite, enc, sk_r, info.view_of())?
+    assert r_ctx.key_bytes().eq(exp_key.view_of())
+    assert r_ctx.base_nonce_bytes().eq(exp_bn.view_of())
+    assert r_ctx.exporter_secret_bytes().eq(exp_exporter.view_of())
+
+    // Also verify setup_base_sender_with_keypair produces identical context and enc
+    let enc_kp = [0u8; 32]
+    let (s_ctx_kp, _) = signet.hpke.setup_base_sender_with_keypair(suite, pk_r, info.view_of(), sk_e, pk_e, mut enc_kp)?
+    assert enc_kp.eq(exp_pk_e.view_of())
+    assert s_ctx_kp.key_bytes().eq(exp_key.view_of())
+    s_ctx_kp.wipe()
+
+    let pt = hpke_hex(b"4265617574792069732074727574682c20747275746820626561757479")?
+    let ct0 = hpke_hex(b"f938558b5d72f1a23810b4be2ab4f84331acc02fc97babc53a52ae8218a355a96d8770ac83d07bea87e13c512a")?
+    let ct1 = hpke_hex(b"af2d7e9ac9ae7e270f46ba1f975be53c09f8d875bdc8535458c2494e8a6eab251c03d0c22a56b8ca42c2063b84")?
+    let ct2 = hpke_hex(b"498dfcabd92e8acedc281e85af1cb4e3e31c7dc394a1ca20e173cb72516491588d96a19ad4a683518973dcc180")?
+    let ct4 = hpke_hex(b"583bd32bc67a5994bb8ceaca813d369bca7b2a42408cddef5e22f880b631215a09fc0012bc69fccaa251c0246d")?
+    let ct255 = hpke_hex(b"7175db9717964058640a3a11fb9007941a5d1757fda1a6935c805c21af32505bf106deefec4a49ac38d71c9e0a")?
+    let ct256 = hpke_hex(b"957f9800542b0b8891badb026d79cc54597cb2d225b54c00c5238c25d05c30e3fbeda97d2e0e1aba483a2df9f2")?
+
+    let ct_buf = [0u8; 45]
+    let pt_buf = [0u8; 29]
+    for seq in 0u64..257u64 {
+        let aad = count_aad(seq)
+        let n_ct = s_ctx.seal(aad.view_of(), pt.view_of(), mut ct_buf)?
+        assert n_ct == 45u64
+        if seq == 0u64 { assert ct_buf.eq(ct0.view_of()) }
+        if seq == 1u64 { assert ct_buf.eq(ct1.view_of()) }
+        if seq == 2u64 { assert ct_buf.eq(ct2.view_of()) }
+        if seq == 4u64 { assert ct_buf.eq(ct4.view_of()) }
+        if seq == 255u64 { assert ct_buf.eq(ct255.view_of()) }
+        if seq == 256u64 { assert ct_buf.eq(ct256.view_of()) }
+        let n_pt = r_ctx.open(aad.view_of(), ct_buf, mut pt_buf)?
+        assert n_pt == 29u64
+        assert pt_buf.eq(pt.view_of())
+    }
+    assert s_ctx.seq() == 257u64 && r_ctx.seq() == 257u64
+
+    // Exported values (A.1.1.2)
+    let empty: [u8; 0] = []
+    let exp_out = [0u8; 32]
+    let exp_r = [0u8; 32]
+    s_ctx.export(empty, mut exp_out)?
+    r_ctx.export(empty, mut exp_r)?
+    assert exp_out.eq(hpke_hex(b"3853fe2b4035195a573ffc53856e77058e15d9ea064de3e59f4961d0095250ee")?.view_of())
+    assert exp_r.eq(exp_out)
+
+    s_ctx.export([0u8], mut exp_out)?
+    assert exp_out.eq(hpke_hex(b"2e8f0b54673c7029649d4eb9d5e33bf1872cf76d623ff164ac185da9e88c21a5")?.view_of())
+
+    s_ctx.export(b"TestContext", mut exp_out)?
+    assert exp_out.eq(hpke_hex(b"e9e43065102c3836401bed8c3c3c75ae46be1639869391d62c61f1ec7af54931")?.view_of())
+
+    // Single-shot seal_base / open_base
+    let ss_enc_out = [0u8; 32]
+    let ss_ct_out = [0u8; 45]
+    let ss_pt_out = [0u8; 29]
+    let (ne, nc) = signet.hpke.seal_base(suite, pk_r, info.view_of(), b"Count-0", pt.view_of(), ikm_e.view_of(), mut ss_enc_out, mut ss_ct_out)?
+    assert ne == 32u64 && nc == 45u64
+    assert ss_enc_out.eq(exp_pk_e.view_of())
+    assert ss_ct_out.eq(ct0.view_of())
+    let np = signet.hpke.open_base(suite, ss_enc_out, sk_r, info.view_of(), b"Count-0", ss_ct_out, mut ss_pt_out)?
+    assert np == 29u64 && ss_pt_out.eq(pt.view_of())
+
+    s_ctx.wipe()
+    r_ctx.wipe()
+}
+
+priv fn suite_ids_ok(s: signet.hpke.Suite, kem_id: u16, kdf_id: u16, aead_id: u16) -> bool {
+    match signet.hpke.Suite.from_ids(kem_id, kdf_id, aead_id) {
+        .Some(parsed) => parsed == s && s.kem.id() == kem_id && s.kdf.id() == kdf_id && s.aead.id() == aead_id
+        .None => false
+    }
+}
+
+priv fn count_aad(seq: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(12u64)
+    let prefix = b"Count-"
+    for i in 0..6u64 { out.push(prefix[i]) }
+    if seq >= 100u64 {
+        out.push((48u64 + (seq / 100u64)).to_u8())
+    }
+    if seq >= 10u64 {
+        out.push((48u64 + ((seq / 10u64) % 10u64)).to_u8())
+    }
+    out.push((48u64 + (seq % 10u64)).to_u8())
+    out
+}
+
+test "RFC 9180 A.1.2 DHKEM(X25519, HKDF-SHA256) HKDF-SHA256 AES-128-GCM PSK" {
+    let suite = signet.hpke.Suite.new(.DhkemX25519HkdfSha256, .HkdfSha256, .Aes128Gcm)
+    let info = hpke_hex(b"4f6465206f6e2061204772656369616e2055726e")?
+    let ikm_e = hpke_hex(b"78628c354e46f3e169bd231be7b2ff1c77aa302460a26dbfa15515684c00130b")?
+    let exp_pk_e = hpke_hex(b"0ad0950d9fb9588e59690b74f1237ecdf1d775cd60be2eca57af5a4b0471c91b")?
+    let exp_sk_e = hpke_hex(b"463426a9ffb42bb17dbe6044b9abd1d4e4d95f9041cef0e99d7824eef2b6f588")?
+    let ikm_r = hpke_hex(b"d4a09d09f575fef425905d2ab396c1449141463f698f8efdb7accfaff8995098")?
+    let exp_pk_r = hpke_hex(b"9fed7e8c17387560e92cc6462a68049657246a09bfa8ade7aefe589672016366")?
+    let exp_sk_r = hpke_hex(b"c5eb01eb457fe6c6f57577c5413b931550a162c71a03ac8d196babbd4e5ce0fd")?
+    let psk = hpke_hex(b"0247fd33b913760fa1fa51e1892d9f307fbe65eb171e8132c2af18555a738b82")?
+    let psk_id = hpke_hex(b"456e6e796e20447572696e206172616e204d6f726961")?
+    let exp_key = hpke_hex(b"15026dba546e3ae05836fc7de5a7bb26")?
+    let exp_bn = hpke_hex(b"9518635eba129d5ce0914555")?
+    let exp_exporter = hpke_hex(b"3d76025dbbedc49448ec3f9080a1abab6b06e91c0b11ad23c912f043a0ee7655")?
+
+    let sk_e = [0u8; 32]
+    let pk_e = [0u8; 32]
+    let _ = signet.hpke.derive_keypair(suite.kem, ikm_e.view_of(), mut sk_e, mut pk_e)?
+    assert sk_e.eq(exp_sk_e.view_of()) && pk_e.eq(exp_pk_e.view_of())
+
+    let sk_r = [0u8; 32]
+    let pk_r = [0u8; 32]
+    let _ = signet.hpke.derive_keypair(suite.kem, ikm_r.view_of(), mut sk_r, mut pk_r)?
+    assert sk_r.eq(exp_sk_r.view_of()) && pk_r.eq(exp_pk_r.view_of())
+
+    let enc = [0u8; 32]
+    let (s_ctx, _) = signet.hpke.setup_psk_sender(suite, pk_r, info.view_of(), psk.view_of(), psk_id.view_of(), ikm_e.view_of(), mut enc)?
+    assert enc.eq(exp_pk_e.view_of())
+    assert s_ctx.key_bytes().eq(exp_key.view_of())
+    assert s_ctx.base_nonce_bytes().eq(exp_bn.view_of())
+    assert s_ctx.exporter_secret_bytes().eq(exp_exporter.view_of())
+
+    let r_ctx = signet.hpke.setup_psk_recipient(suite, enc, sk_r, info.view_of(), psk.view_of(), psk_id.view_of())?
+
+    let pt = hpke_hex(b"4265617574792069732074727574682c20747275746820626561757479")?
+    let cts = [
+        hpke_hex(b"e52c6fed7f758d0cf7145689f21bc1be6ec9ea097fef4e959440012f4feb73fb611b946199e681f4cfc34db8ea")?,
+        hpke_hex(b"49f3b19b28a9ea9f43e8c71204c00d4a490ee7f61387b6719db765e948123b45b61633ef059ba22cd62437c8ba")?,
+        hpke_hex(b"257ca6a08473dc851fde45afd598cc83e326ddd0abe1ef23baa3baa4dd8cde99fce2c1e8ce687b0b47ead1adc9")?,
+    ]
+    let ct_buf = [0u8; 45]
+    let pt_buf = [0u8; 29]
+    for seq in 0u64..3u64 {
+        let aad = count_aad(seq)
+        let _ = s_ctx.seal(aad.view_of(), pt.view_of(), mut ct_buf)?
+        assert ct_buf.eq(cts[seq].view_of())
+        let _ = r_ctx.open(aad.view_of(), ct_buf, mut pt_buf)?
+        assert pt_buf.eq(pt.view_of())
+    }
+
+    let empty: [u8; 0] = []
+    let exp_out = [0u8; 32]
+    s_ctx.export(empty, mut exp_out)?
+    assert exp_out.eq(hpke_hex(b"dff17af354c8b41673567db6259fd6029967b4e1aad13023c2ae5df8f4f43bf6")?.view_of())
+    s_ctx.export([0u8], mut exp_out)?
+    assert exp_out.eq(hpke_hex(b"6a847261d8207fe596befb52928463881ab493da345b10e1dcc645e3b94e2d95")?.view_of())
+    r_ctx.export(b"TestContext", mut exp_out)?
+    assert exp_out.eq(hpke_hex(b"8aff52b45a1be3a734bc7a41e20b4e055ad4c4d22104b0c20285a7c4302401cd")?.view_of())
+
+    // Single-shot seal_psk / open_psk
+    let enc_ss = [0u8; 32]
+    let _ = signet.hpke.seal_psk(suite, pk_r, info.view_of(), b"Count-0", pt.view_of(), psk.view_of(), psk_id.view_of(), ikm_e.view_of(), mut enc_ss, mut ct_buf)?
+    assert ct_buf.eq(cts[0].view_of())
+    let _ = signet.hpke.open_psk(suite, enc_ss, sk_r, info.view_of(), b"Count-0", ct_buf, psk.view_of(), psk_id.view_of(), mut pt_buf)?
+    assert pt_buf.eq(pt.view_of())
+
+    s_ctx.wipe()
+    r_ctx.wipe()
+}
+
+test "RFC 9180 A.2.1 & A.2.3 DHKEM(X25519, HKDF-SHA256) HKDF-SHA256 ChaCha20Poly1305 Base & Auth" {
+    let suite = signet.hpke.Suite.new(.DhkemX25519HkdfSha256, .HkdfSha256, .ChaCha20Poly1305)
+    assert suite_ids_ok(suite, 0x0020u16, 0x0001u16, 0x0003u16)
+    let info = hpke_hex(b"4f6465206f6e2061204772656369616e2055726e")?
+    let pt = hpke_hex(b"4265617574792069732074727574682c20747275746820626561757479")?
+
+    // A.2.1 Base
+    let ikm_e_b = hpke_hex(b"909a9b35d3dc4713a5e72a4da274b55d3d3821a37e5d099e74a647db583a904b")?
+    let ikm_r_b = hpke_hex(b"1ac01f181fdf9f352797655161c58b75c656a6cc2716dcb66372da835542e1df")?
+    let sk_r_b = [0u8; 32]
+    let pk_r_b = [0u8; 32]
+    let _ = signet.hpke.derive_keypair(suite.kem, ikm_r_b.view_of(), mut sk_r_b, mut pk_r_b)?
+    let enc_b = [0u8; 32]
+    let ct_b = [0u8; 45]
+    let pt_b = [0u8; 29]
+    let _ = signet.hpke.seal_base(suite, pk_r_b, info.view_of(), b"Count-0", pt.view_of(), ikm_e_b.view_of(), mut enc_b, mut ct_b)?
+    assert enc_b.eq(hpke_hex(b"1afa08d3dec047a643885163f1180476fa7ddb54c6a8029ea33f95796bf2ac4a")?.view_of())
+    assert ct_b.eq(hpke_hex(b"1c5250d8034ec2b784ba2cfd69dbdb8af406cfe3ff938e131f0def8c8b60b4db21993c62ce81883d2dd1b51a28")?.view_of())
+    let _ = signet.hpke.open_base(suite, enc_b, sk_r_b, info.view_of(), b"Count-0", ct_b, mut pt_b)?
+    assert pt_b.eq(pt.view_of())
+
+    // A.2.3 Auth
+    let ikm_e = hpke_hex(b"938d3daa5a8904540bc24f48ae90eed3f4f7f11839560597b55e7c9598c996c0")?
+    let exp_pk_e = hpke_hex(b"f7674cc8cd7baa5872d1f33dbaffe3314239f6197ddf5ded1746760bfc847e0e")?
+    let exp_sk_e = hpke_hex(b"c94619e1af28971c8fa7957192b7e62a71ca2dcdde0a7cc4a8a9e741d600ab13")?
+    let ikm_r = hpke_hex(b"64835d5ee64aa7aad57c6f2e4f758f7696617f8829e70bc9ac7a5ef95d1c756c")?
+    let exp_pk_r = hpke_hex(b"1a478716d63cb2e16786ee93004486dc151e988b34b475043d3e0175bdb01c44")?
+    let exp_sk_r = hpke_hex(b"3ca22a6d1cda1bb9480949ec5329d3bf0b080ca4c45879c95eddb55c70b80b82")?
+    let ikm_s = hpke_hex(b"9d8f94537d5a3ddef71234c0baedfad4ca6861634d0b94c3007fed557ad17df6")?
+    let exp_pk_s = hpke_hex(b"f0f4f9e96c54aeed3f323de8534fffd7e0577e4ce269896716bcb95643c8712b")?
+    let exp_sk_s = hpke_hex(b"2def0cb58ffcf83d1062dd085c8aceca7f4c0c3fd05912d847b61f3e54121f05")?
+    let exp_ss = hpke_hex(b"d2d67828c8bc9fa661cf15a31b3ebf1febe0cafef7abfaaca580aaf6d471e3eb")?
+    let exp_key = hpke_hex(b"b071fd1136680600eb447a845a967d35e9db20749cdf9ce098bcc4deef4b1356")?
+    let exp_bn = hpke_hex(b"d20577dff16d7cea2c4bf780")?
+    let exp_exporter = hpke_hex(b"be2d93b82071318cdb88510037cf504344151f2f9b9da8ab48974d40a2251dd7")?
+
+    let sk_e = [0u8; 32]
+    let pk_e = [0u8; 32]
+    let _ = signet.hpke.derive_keypair(suite.kem, ikm_e.view_of(), mut sk_e, mut pk_e)?
+    assert sk_e.eq(exp_sk_e.view_of()) && pk_e.eq(exp_pk_e.view_of())
+
+    let sk_r = [0u8; 32]
+    let pk_r = [0u8; 32]
+    let _ = signet.hpke.derive_keypair(suite.kem, ikm_r.view_of(), mut sk_r, mut pk_r)?
+    assert sk_r.eq(exp_sk_r.view_of()) && pk_r.eq(exp_pk_r.view_of())
+
+    let sk_s = [0u8; 32]
+    let pk_s = [0u8; 32]
+    let _ = signet.hpke.derive_keypair(suite.kem, ikm_s.view_of(), mut sk_s, mut pk_s)?
+    assert sk_s.eq(exp_sk_s.view_of()) && pk_s.eq(exp_pk_s.view_of())
+
+    let ss_a = [0u8; 32]
+    let enc_a = [0u8; 32]
+    let _ = signet.hpke.auth_encap(suite.kem, pk_r, sk_s, ikm_e.view_of(), mut ss_a, mut enc_a)?
+    assert ss_a.eq(exp_ss.view_of()) && enc_a.eq(exp_pk_e.view_of())
+    let ss_ad = [0u8; 32]
+    let _ = signet.hpke.auth_decap(suite.kem, enc_a, sk_r, pk_s, mut ss_ad)?
+    assert ss_ad.eq(exp_ss.view_of())
+
+    let enc = [0u8; 32]
+    let (s_ctx, _) = signet.hpke.setup_auth_sender(suite, pk_r, info.view_of(), sk_s, ikm_e.view_of(), mut enc)?
+    assert enc.eq(exp_pk_e.view_of())
+    assert s_ctx.key_bytes().eq(exp_key.view_of())
+    assert s_ctx.base_nonce_bytes().eq(exp_bn.view_of())
+    assert s_ctx.exporter_secret_bytes().eq(exp_exporter.view_of())
+
+    let r_ctx = signet.hpke.setup_auth_recipient(suite, enc, sk_r, info.view_of(), pk_s)?
+
+    let cts = [
+        hpke_hex(b"ab1a13c9d4f01a87ec3440dbd756e2677bd2ecf9df0ce7ed73869b98e00c09be111cb9fdf077347aeb88e61bdf")?,
+        hpke_hex(b"3265c7807ffff7fdace21659a2c6ccffee52a26d270c76468ed74202a65478bfaedfff9c2b7634e24f10b71016")?,
+        hpke_hex(b"3aadee86ad2a05081ea860033a9d09dbccb4acac2ded0891da40f51d4df19925f7a767b076a5cbc9355c8fd35e")?,
+    ]
+    let ct_buf = [0u8; 45]
+    let pt_buf = [0u8; 29]
+    for seq in 0u64..3u64 {
+        let aad = count_aad(seq)
+        let _ = s_ctx.seal(aad.view_of(), pt.view_of(), mut ct_buf)?
+        assert ct_buf.eq(cts[seq].view_of())
+        let _ = r_ctx.open(aad.view_of(), ct_buf, mut pt_buf)?
+        assert pt_buf.eq(pt.view_of())
+    }
+
+    let empty: [u8; 0] = []
+    let exp_out = [0u8; 32]
+    s_ctx.export(empty, mut exp_out)?
+    assert exp_out.eq(hpke_hex(b"070cffafd89b67b7f0eeb800235303a223e6ff9d1e774dce8eac585c8688c872")?.view_of())
+    s_ctx.export([0u8], mut exp_out)?
+    assert exp_out.eq(hpke_hex(b"2852e728568d40ddb0edde284d36a4359c56558bb2fb8837cd3d92e46a3a14a8")?.view_of())
+    r_ctx.export(b"TestContext", mut exp_out)?
+    assert exp_out.eq(hpke_hex(b"1df39dc5dd60edcbf5f9ae804e15ada66e885b28ed7929116f768369a3f950ee")?.view_of())
+
+    // Single-shot seal_auth / open_auth
+    let enc_ss = [0u8; 32]
+    let _ = signet.hpke.seal_auth(suite, pk_r, info.view_of(), b"Count-0", pt.view_of(), sk_s, ikm_e.view_of(), mut enc_ss, mut ct_buf)?
+    assert ct_buf.eq(cts[0].view_of())
+    let _ = signet.hpke.open_auth(suite, enc_ss, sk_r, info.view_of(), b"Count-0", ct_buf, pk_s, mut pt_buf)?
+    assert pt_buf.eq(pt.view_of())
+
+    // Wrong sender static public key fails authentication
+    assert (try signet.hpke.open_auth(suite, enc_ss, sk_r, info.view_of(), b"Count-0", ct_buf, pk_e, mut pt_buf)) is .Err(.AuthFailed)
+
+    s_ctx.wipe()
+    r_ctx.wipe()
+}
+
+test "RFC 9180 A.3.1 & A.4.1 DHKEM(P-256, HKDF-SHA256) Base with HKDF-SHA256 and HKDF-SHA512" {
+    let suite256 = signet.hpke.Suite.new(.DhkemP256HkdfSha256, .HkdfSha256, .Aes128Gcm)
+    assert suite_ids_ok(suite256, 0x0010u16, 0x0001u16, 0x0001u16)
+    let info = hpke_hex(b"4f6465206f6e2061204772656369616e2055726e")?
+    let pt = hpke_hex(b"4265617574792069732074727574682c20747275746820626561757479")?
+
+    let ikm_e = hpke_hex(b"4270e54ffd08d79d5928020af4686d8f6b7d35dbe470265f1f5aa22816ce860e")?
+    let exp_pk_e = hpke_hex(b"04a92719c6195d5085104f469a8b9814d5838ff72b60501e2c4466e5e67b325ac98536d7b61a1af4b78e5b7f951c0900be863c403ce65c9bfcb9382657222d18c4")?
+    let exp_sk_e = hpke_hex(b"4995788ef4b9d6132b249ce59a77281493eb39af373d236a1fe415cb0c2d7beb")?
+    let ikm_r = hpke_hex(b"668b37171f1072f3cf12ea8a236a45df23fc13b82af3609ad1e354f6ef817550")?
+    let exp_pk_r = hpke_hex(b"04fe8c19ce0905191ebc298a9245792531f26f0cece2460639e8bc39cb7f706a826a779b4cf969b8a0e539c7f62fb3d30ad6aa8f80e30f1d128aafd68a2ce72ea0")?
+    let exp_sk_r = hpke_hex(b"f3ce7fdae57e1a310d87f1ebbde6f328be0a99cdbcadf4d6589cf29de4b8ffd2")?
+    let exp_key = hpke_hex(b"868c066ef58aae6dc589b6cfdd18f97e")?
+    let exp_bn = hpke_hex(b"4e0bc5018beba4bf004cca59")?
+    let exp_exporter = hpke_hex(b"14ad94af484a7ad3ef40e9f3be99ecc6fa9036df9d4920548424df127ee0d99f")?
+
+    let sk_e = [0u8; 32]
+    let pk_e = [0u8; 65]
+    let _ = signet.hpke.derive_keypair(suite256.kem, ikm_e.view_of(), mut sk_e, mut pk_e)?
+    assert sk_e.eq(exp_sk_e.view_of()) && pk_e.eq(exp_pk_e.view_of())
+
+    let sk_r = [0u8; 32]
+    let pk_r = [0u8; 65]
+    let _ = signet.hpke.derive_keypair(suite256.kem, ikm_r.view_of(), mut sk_r, mut pk_r)?
+    assert sk_r.eq(exp_sk_r.view_of()) && pk_r.eq(exp_pk_r.view_of())
+
+    let enc = [0u8; 65]
+    let (s_ctx, n_enc) = signet.hpke.setup_base_sender(suite256, pk_r, info.view_of(), ikm_e.view_of(), mut enc)?
+    assert n_enc == 65u64 && enc.eq(exp_pk_e.view_of())
+    assert s_ctx.key_bytes().eq(exp_key.view_of())
+    assert s_ctx.base_nonce_bytes().eq(exp_bn.view_of())
+    assert s_ctx.exporter_secret_bytes().eq(exp_exporter.view_of())
+
+    let r_ctx = signet.hpke.setup_base_recipient(suite256, enc, sk_r, info.view_of())?
+
+    let cts = [
+        hpke_hex(b"5ad590bb8baa577f8619db35a36311226a896e7342a6d836d8b7bcd2f20b6c7f9076ac232e3ab2523f39513434")?,
+        hpke_hex(b"fa6f037b47fc21826b610172ca9637e82d6e5801eb31cbd3748271affd4ecb06646e0329cbdf3c3cd655b28e82")?,
+        hpke_hex(b"895cabfac50ce6c6eb02ffe6c048bf53b7f7be9a91fc559402cbc5b8dcaeb52b2ccc93e466c28fb55fed7a7fec")?,
+    ]
+    let ct_buf = [0u8; 45]
+    let pt_buf = [0u8; 29]
+    for seq in 0u64..3u64 {
+        let aad = count_aad(seq)
+        let _ = s_ctx.seal(aad.view_of(), pt.view_of(), mut ct_buf)?
+        assert ct_buf.eq(cts[seq].view_of())
+        let _ = r_ctx.open(aad.view_of(), ct_buf, mut pt_buf)?
+        assert pt_buf.eq(pt.view_of())
+    }
+
+    let empty: [u8; 0] = []
+    let exp_out = [0u8; 32]
+    s_ctx.export(empty, mut exp_out)?
+    assert exp_out.eq(hpke_hex(b"5e9bc3d236e1911d95e65b576a8a86d478fb827e8bdfe77b741b289890490d4d")?.view_of())
+    s_ctx.export([0u8], mut exp_out)?
+    assert exp_out.eq(hpke_hex(b"6cff87658931bda83dc857e6353efe4987a201b849658d9b047aab4cf216e796")?.view_of())
+    r_ctx.export(b"TestContext", mut exp_out)?
+    assert exp_out.eq(hpke_hex(b"d8f1ea7942adbba7412c6d431c62d01371ea476b823eb697e1f6e6cae1dab85a")?.view_of())
+
+    s_ctx.wipe()
+    r_ctx.wipe()
+
+    // RFC 9180 A.4.1: DHKEM(P-256, HKDF-SHA256) paired with HKDF-SHA512 suite KDF!
+    let suite512 = signet.hpke.Suite.new(.DhkemP256HkdfSha256, .HkdfSha512, .Aes128Gcm)
+    let ikm_e4 = hpke_hex(b"4ab11a9dd78c39668f7038f921ffc0993b368171d3ddde8031501ee1e08c4c9a")?
+    let ikm_r4 = hpke_hex(b"ea9ff7cc5b2705b188841c7ace169290ff312a9cb31467784ca92d7a2e6e1be8")?
+    let sk_r4 = [0u8; 32]
+    let pk_r4 = [0u8; 65]
+    let _ = signet.hpke.derive_keypair(suite512.kem, ikm_r4.view_of(), mut sk_r4, mut pk_r4)?
+    let enc4 = [0u8; 65]
+    let (s4, _) = signet.hpke.setup_base_sender(suite512, pk_r4, info.view_of(), ikm_e4.view_of(), mut enc4)?
+    assert s4.key_bytes().eq(hpke_hex(b"090ca96e5f8aa02b69fac360da50ddf9")?.view_of())
+    assert s4.base_nonce_bytes().eq(hpke_hex(b"9c995e621bf9a20c5ca45546")?.view_of())
+    assert s4.exporter_secret_bytes().eq(hpke_hex(b"4a7abb2ac43e6553f129b2c5750a7e82d149a76ed56dc342d7bca61e26d494f4855dff0d0165f27ce57756f7f16baca006539bb8e4518987ba610480ac03efa8")?.view_of())
+    let _ = s4.seal(b"Count-0", pt.view_of(), mut ct_buf)?
+    assert ct_buf.eq(hpke_hex(b"d3cf4984931484a080f74c1bb2a6782700dc1fef9abe8442e44a6f09044c88907200b332003543754eb51917ba")?.view_of())
+    let r4 = signet.hpke.setup_base_recipient(suite512, enc4, sk_r4, info.view_of())?
+    let _ = r4.open(b"Count-0", ct_buf, mut pt_buf)?
+    assert pt_buf.eq(pt.view_of())
+    r4.export(empty, mut exp_out)?
+    assert exp_out.eq(hpke_hex(b"a32186b8946f61aeead1c093fe614945f85833b165b28c46bf271abf16b57208")?.view_of())
+    s4.wipe()
+    r4.wipe()
+}
+
+test "IETF HPKE-bis Appendix D.1 P-256 DeriveKeyPair rejection sampling (counter=0 >= n -> counter=1)" {
+    let suite = signet.hpke.Suite.new(.DhkemP256HkdfSha256, .HkdfSha256, .Aes128Gcm)
+    let info = hpke_hex(b"4f6465206f6e2061204772656369616e2055726e")?
+    let ikm_e = hpke_hex(b"4270e54ffd08d79d5928020af4686d8f6b7d35dbe470265f1f5aa22816ce860e")?
+    let ikm_r = hpke_hex(b"68706b652d656467652d703235362d72656a656374696f6e00000001c6be4ce7")?
+    let exp_sk_r = hpke_hex(b"d9cbff7adaa1c604a2e4fcfb762c9e1c5ed7d2e33b15fcad4c6c3f23a9637325")?
+    let exp_pk_r = hpke_hex(b"04d3bec6a691f47bbedd5caa1d51c7228f6afeeec5576495b855bbe6595e49643570be005fc177b3d80f6eeef280b1cf8a565d7ca28116dee2e875550ef3050ca8")?
+
+    let sk_r = [0u8; 32]
+    let pk_r = [0u8; 65]
+    let _ = signet.hpke.derive_keypair(suite.kem, ikm_r.view_of(), mut sk_r, mut pk_r)?
+    assert sk_r.eq(exp_sk_r.view_of())
+    assert pk_r.eq(exp_pk_r.view_of())
+
+    let enc = [0u8; 65]
+    let (s_ctx, _) = signet.hpke.setup_base_sender(suite, pk_r, info.view_of(), ikm_e.view_of(), mut enc)?
+    assert s_ctx.key_bytes().eq(hpke_hex(b"58337e18488e9e09ab4278759207d006")?.view_of())
+    assert s_ctx.base_nonce_bytes().eq(hpke_hex(b"d4967824655d4887a04b3d87")?.view_of())
+    assert s_ctx.exporter_secret_bytes().eq(hpke_hex(b"04f68c9f58b994666057b92606f7b738c47300fcb3a33bac157ee4a934bbae25")?.view_of())
+
+    let pt = hpke_hex(b"4265617574792069732074727574682c20747275746820626561757479")?
+    let ct_buf = [0u8; 45]
+    let pt_buf = [0u8; 29]
+    let _ = s_ctx.seal(b"Count-0", pt.view_of(), mut ct_buf)?
+    assert ct_buf.eq(hpke_hex(b"bcf25d5db84780b5b222eb26a63d8fb489c6a0bf1f6281cbc10c633707dbcda9af7cee7a57abdb59ce4c9d4162")?.view_of())
+
+    let r_ctx = signet.hpke.setup_base_recipient(suite, enc, sk_r, info.view_of())?
+    let _ = r_ctx.open(b"Count-0", ct_buf, mut pt_buf)?
+    assert pt_buf.eq(pt.view_of())
+
+    let exp_out = [0u8; 32]
+    r_ctx.export(b"TestContext", mut exp_out)?
+    assert exp_out.eq(hpke_hex(b"abd921fc81dae75036e9146d2e5826e3ea075b410c1c46a0a0533a9e3e685490")?.view_of())
+
+    s_ctx.wipe()
+    r_ctx.wipe()
+}
+
+test "DHKEM(P-384, HKDF-SHA384) HKDF-SHA384 AES-256-GCM Base and AuthPSK vectors" {
+    let suite = signet.hpke.Suite.new(.DhkemP384HkdfSha384, .HkdfSha384, .Aes256Gcm)
+    assert suite_ids_ok(suite, 0x0011u16, 0x0002u16, 0x0002u16)
+
+    let info = hpke_hex(b"4f6465206f6e2061204772656369616e2055726e")?
+    let psk = hpke_hex(b"0247fd33b913760fa1fa51e1892d9f307fbe65eb171e8132c2af18555a738b82")?
+    let psk_id = hpke_hex(b"456e6e796e20447572696e206172616e204d6f726961")?
+    let pt = hpke_hex(b"4265617574792069732074727574682c20747275746820626561757479")?
+
+    let ikm_e = hpke_hex(b"101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f")?
+    let exp_sk_e = hpke_hex(b"07533659a577085dfcc27fe94ff34d69758c0a863f1e5cdcfad8862023b2febad12fcd7daefc9091c801fac030207964")?
+    let exp_pk_e = hpke_hex(b"047286f352579d02eb3ebe7b9282e7281fdd38b19eee094cbbd4d5c050785a87d7fa0dfc436f5518aa43b4a6422ddf0b2c4038a71ec990b99ebdd77117163bca83d0ac4f291d24ad129ef628f5bff6c49a73b7d9e6c0e8491c310e23685c7c5ed0")?
+
+    let ikm_r = hpke_hex(b"404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f")?
+    let exp_sk_r = hpke_hex(b"5fe37f712eb61256e6372409c5aca8358250eb140e2e1b0fed4887dd5382ba7a0dbf71a8519ceda6440371d77b5e43c0")?
+    let exp_pk_r = hpke_hex(b"044bbd504681d980e396cc357ca4f6c913424de13f8204f276c8fb816bfea313660c3aef6f1a965acb8e0f4ba1892260716df16bcb2dc04d77739241d97f929c59b593bb1eb6c0304a5b9490b55f2d340a8d83fdc0630d22b93c72f4471478f390")?
+
+    let ikm_s = hpke_hex(b"707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f")?
+    let exp_sk_s = hpke_hex(b"91e15cecce3a02d58cf7023eeb536f33bf5911634d9c4d55ff84d087882b0e6c3e07e56ef20f68480789a5b729b51644")?
+    let exp_pk_s = hpke_hex(b"0490827fdd8714f9250b14451b4a13ac697fbcaed0dfea76050757b51ed6bed07411460591c55fd42a6dc091f31132b143a2ca98a6f637a140391228579b5b496e10fcb97770c1ce908ad2c43a1804320b1220d89b89397b68487ab1b6ea9800e9")?
+
+    let sk_e = [0u8; 48]
+    let pk_e = [0u8; 97]
+    let _ = signet.hpke.derive_keypair(suite.kem, ikm_e.view_of(), mut sk_e, mut pk_e)?
+    assert sk_e.eq(exp_sk_e.view_of()) && pk_e.eq(exp_pk_e.view_of())
+
+    let sk_r = [0u8; 48]
+    let pk_r = [0u8; 97]
+    let _ = signet.hpke.derive_keypair(suite.kem, ikm_r.view_of(), mut sk_r, mut pk_r)?
+    assert sk_r.eq(exp_sk_r.view_of()) && pk_r.eq(exp_pk_r.view_of())
+
+    let sk_s = [0u8; 48]
+    let pk_s = [0u8; 97]
+    let _ = signet.hpke.derive_keypair(suite.kem, ikm_s.view_of(), mut sk_s, mut pk_s)?
+    assert sk_s.eq(exp_sk_s.view_of()) && pk_s.eq(exp_pk_s.view_of())
+
+    // 1. P-384 Base mode
+    let enc_b = [0u8; 97]
+    let (s_base, n_enc_b) = signet.hpke.setup_base_sender(suite, pk_r, info.view_of(), ikm_e.view_of(), mut enc_b)?
+    assert n_enc_b == 97u64 && enc_b.eq(exp_pk_e.view_of())
+    assert s_base.key_bytes().eq(hpke_hex(b"1a90f8c4c760474ba2f70bb4e65347f290dca3992323384b79759afd08aba63f")?.view_of())
+    assert s_base.base_nonce_bytes().eq(hpke_hex(b"4d6d33671fe1da85a51515b0")?.view_of())
+    assert s_base.exporter_secret_bytes().eq(hpke_hex(b"cf7bdad38f59ebecf2c376bd444bc7cf3418337fb77970b0d1e20603f353aaeab0ce386d04d49c712d8b2b678fd476dd")?.view_of())
+
+    let r_base = signet.hpke.setup_base_recipient(suite, enc_b, sk_r, info.view_of())?
+    let base_cts = [
+        hpke_hex(b"de0c783bd06769e6aae7e5516bbff06be0b66ce11d12777ae6e3959ebd0227b42332820c2c15cb5ceb12e2b2ed")?,
+        hpke_hex(b"645d74c50995ccae3f318cc4b81a626029a6d80750e9a11a84560822f0c230c9b0ea40204410e105317c754e75")?,
+        hpke_hex(b"728534d347c71ad820afc7c14cc7c8e3dd9d095ea01c4432ef7eeed916f75d6ef35e01bef650299a9d17426868")?,
+    ]
+    let ct_buf = [0u8; 45]
+    let pt_buf = [0u8; 29]
+    for seq in 0u64..3u64 {
+        let aad = count_aad(seq)
+        let _ = s_base.seal(aad.view_of(), pt.view_of(), mut ct_buf)?
+        assert ct_buf.eq(base_cts[seq].view_of())
+        let _ = r_base.open(aad.view_of(), ct_buf, mut pt_buf)?
+        assert pt_buf.eq(pt.view_of())
+    }
+    let empty: [u8; 0] = []
+    let exp48 = [0u8; 48]
+    r_base.export(empty, mut exp48)?
+    assert exp48.eq(hpke_hex(b"0767caa38d2091a9ea6eb4bf35690c2f95c13ad9b0cd9aecadc8d32a861f4ac5a450bf2b9b1c19beef2a5d8ebdce344f")?.view_of())
+    s_base.wipe()
+    r_base.wipe()
+
+    // 2. P-384 AuthPSK mode
+    let enc_ap = [0u8; 97]
+    let (s_ap, _) = signet.hpke.setup_auth_psk_sender(suite, pk_r, info.view_of(), psk.view_of(), psk_id.view_of(), sk_s, ikm_e.view_of(), mut enc_ap)?
+    assert s_ap.key_bytes().eq(hpke_hex(b"2a687dbdb419108ae6e1bac69f485048b32c2945a41ae41b102726d0ca82e1d2")?.view_of())
+    assert s_ap.base_nonce_bytes().eq(hpke_hex(b"1789d85b0e82e60b478b52e8")?.view_of())
+    assert s_ap.exporter_secret_bytes().eq(hpke_hex(b"3dca5179b6c3e6da28d1cf155f4c2fc02ee83a8c051027b23ff4e9e4ae99360e4841c77787ce5f0420b3e258f1bc2c39")?.view_of())
+
+    let r_ap = signet.hpke.setup_auth_psk_recipient(suite, enc_ap, sk_r, info.view_of(), psk.view_of(), psk_id.view_of(), pk_s)?
+    let ap_cts = [
+        hpke_hex(b"2d5123870002e91b4f5a192ba9aefc92dab6327586692cdac66a26d72677d90a40b2b6adce1537ae2000ea2692")?,
+        hpke_hex(b"ae9a3ef4c705afeaaceb61eb52565cff0a98734fee675ec26b7467317a211f0a04c917cedd8780cbb95b8babf6")?,
+        hpke_hex(b"b3176d6d4dd7af2883ad627391187765743bdff6bda7ac2d1fc4e554856d08561bb60b1bb5eb74ed05bbe5b7eb")?,
+    ]
+    for seq in 0u64..3u64 {
+        let aad = count_aad(seq)
+        let _ = s_ap.seal(aad.view_of(), pt.view_of(), mut ct_buf)?
+        assert ct_buf.eq(ap_cts[seq].view_of())
+        let _ = r_ap.open(aad.view_of(), ct_buf, mut pt_buf)?
+        assert pt_buf.eq(pt.view_of())
+    }
+    s_ap.export(b"TestContext", mut exp48)?
+    assert exp48.eq(hpke_hex(b"824ff270a486abe175d435227d3fb2c379a3a799af03ad62655f103b2ae2ca9894f0a1ab905d86f470cda5c33b798660")?.view_of())
+
+    // Single-shot seal_auth_psk / open_auth_psk
+    let enc_ss = [0u8; 97]
+    let _ = signet.hpke.seal_auth_psk(suite, pk_r, info.view_of(), b"Count-0", pt.view_of(), psk.view_of(), psk_id.view_of(), sk_s, ikm_e.view_of(), mut enc_ss, mut ct_buf)?
+    assert ct_buf.eq(ap_cts[0].view_of())
+    let _ = signet.hpke.open_auth_psk(suite, enc_ss, sk_r, info.view_of(), b"Count-0", ct_buf, psk.view_of(), psk_id.view_of(), pk_s, mut pt_buf)?
+    assert pt_buf.eq(pt.view_of())
+
+    s_ap.wipe()
+    r_ap.wipe()
+}
+
+test "RFC 9180 A.7.1 & A.7.4 Export-Only (0xFFFF) rejects seal/open and matches exported secrets" {
+    let suite = signet.hpke.Suite.new(.DhkemX25519HkdfSha256, .HkdfSha256, .ExportOnly)
+    assert suite_ids_ok(suite, 0x0020u16, 0x0001u16, 0xffffu16)
+
+    let info = hpke_hex(b"4f6465206f6e2061204772656369616e2055726e")?
+    let ikm_e = hpke_hex(b"55bc245ee4efda25d38f2d54d5bb6665291b99f8108a8c4b686c2b14893ea5d9")?
+    let ikm_r = hpke_hex(b"683ae0da1d22181e74ed2e503ebf82840deb1d5e872cade20f4b458d99783e31")?
+
+    let sk_r = [0u8; 32]
+    let pk_r = [0u8; 32]
+    let _ = signet.hpke.derive_keypair(suite.kem, ikm_r.view_of(), mut sk_r, mut pk_r)?
+
+    let enc = [0u8; 32]
+    let (s_ctx, _) = signet.hpke.setup_base_sender(suite, pk_r, info.view_of(), ikm_e.view_of(), mut enc)?
+    assert enc.eq(hpke_hex(b"e5e8f9bfff6c2f29791fc351d2c25ce1299aa5eaca78a757c0b4fb4bcd830918")?.view_of())
+    assert s_ctx.key_bytes().len() == 0u64
+    assert s_ctx.base_nonce_bytes().len() == 0u64
+    assert s_ctx.exporter_secret_bytes().eq(hpke_hex(b"79dc8e0509cf4a3364ca027e5a0138235281611ca910e435e8ed58167c72f79b")?.view_of())
+
+    let r_ctx = signet.hpke.setup_base_recipient(suite, enc, sk_r, info.view_of())?
+
+    let ct_buf = [0u8; 32]
+    let pt_buf = [0u8; 16]
+    assert (try s_ctx.seal(b"aad", b"hello", mut ct_buf)) is .Err(.InvalidKey)
+    assert (try r_ctx.open(b"aad", ct_buf, mut pt_buf)) is .Err(.InvalidKey)
+
+    let empty: [u8; 0] = []
+    let exp_out = [0u8; 32]
+    let exp_r = [0u8; 32]
+    s_ctx.export(empty, mut exp_out)?
+    r_ctx.export(empty, mut exp_r)?
+    assert exp_out.eq(hpke_hex(b"7a36221bd56d50fb51ee65edfd98d06a23c4dc87085aa5866cb7087244bd2a36")?.view_of())
+    assert exp_r.eq(exp_out)
+
+    s_ctx.export([0u8], mut exp_out)?
+    assert exp_out.eq(hpke_hex(b"d5535b87099c6c3ce80dc112a2671c6ec8e811a2f284f948cec6dd1708ee33f0")?.view_of())
+
+    r_ctx.export(b"TestContext", mut exp_out)?
+    assert exp_out.eq(hpke_hex(b"ffaabc85a776136ca0c378e5d084c9140ab552b78f039d2e8775f26efff4c70e")?.view_of())
+
+    s_ctx.wipe()
+    r_ctx.wipe()
+
+    // A.7.4 AuthPSK Export-Only
+    let ikm_e4 = hpke_hex(b"94efae91e96811a3a49fd1b20eb0344d68ead6ac01922c2360779aa172487f40")?
+    let ikm_r4 = hpke_hex(b"4dfde6fadfe5cb50fced4034e84e6d3a104aa4bf2971360032c1c0580e286663")?
+    let ikm_s4 = hpke_hex(b"26c12fef8d71d13bbbf08ce8157a283d5e67ecf0f345366b0e90341911110f1b")?
+    let psk = hpke_hex(b"0247fd33b913760fa1fa51e1892d9f307fbe65eb171e8132c2af18555a738b82")?
+    let psk_id = hpke_hex(b"456e6e796e20447572696e206172616e204d6f726961")?
+    let sk_r4 = [0u8; 32]
+    let pk_r4 = [0u8; 32]
+    let _ = signet.hpke.derive_keypair(suite.kem, ikm_r4.view_of(), mut sk_r4, mut pk_r4)?
+    let sk_s4 = [0u8; 32]
+    let pk_s4 = [0u8; 32]
+    let _ = signet.hpke.derive_keypair(suite.kem, ikm_s4.view_of(), mut sk_s4, mut pk_s4)?
+    let enc4 = [0u8; 32]
+    let (s4, _) = signet.hpke.setup_auth_psk_sender(suite, pk_r4, info.view_of(), psk.view_of(), psk_id.view_of(), sk_s4, ikm_e4.view_of(), mut enc4)?
+    let r4 = signet.hpke.setup_auth_psk_recipient(suite, enc4, sk_r4, info.view_of(), psk.view_of(), psk_id.view_of(), pk_s4)?
+    r4.export(b"TestContext", mut exp_out)?
+    assert exp_out.eq(hpke_hex(b"84f3466bd5a03bde6444324e63d7560e7ac790da4e5bbab01e7c4d575728c34a")?.view_of())
+    s4.wipe()
+    r4.wipe()
+}
+
+test "failed open preserves RecipientContext seq, wipes pt_out, and validates strict inputs" {
+    let suite = signet.hpke.Suite.new(.DhkemP256HkdfSha256, .HkdfSha256, .Aes128Gcm)
+    let ikm_e = [0x11u8; 32]
+    let ikm_r = [0x22u8; 32]
+    let sk_r = [0u8; 32]
+    let pk_r = [0u8; 65]
+    let _ = signet.hpke.derive_keypair(suite.kem, ikm_r, mut sk_r, mut pk_r)?
+
+    let enc = [0u8; 65]
+    let (s_ctx, _) = signet.hpke.setup_base_sender(suite, pk_r, b"ctx", ikm_e, mut enc)?
+    let r_ctx = signet.hpke.setup_base_recipient(suite, enc, sk_r, b"ctx")?
+
+    let ct0 = [0u8; 24]
+    let ct1 = [0u8; 24]
+    let _ = s_ctx.seal(b"aad-0", b"msg-zero", mut ct0)?
+    let _ = s_ctx.seal(b"aad-1", b"msg-one!", mut ct1)?
+
+    // 1. Wrong AAD fails, wipes pt_out, and leaves r_ctx.seq() == 0
+    let pt_out = [0xaau8; 8]
+    assert (try r_ctx.open(b"wrong", ct0, mut pt_out)) is .Err(.AuthFailed)
+    assert pt_out.eq([0u8; 8])
+    assert r_ctx.seq() == 0u64
+
+    // 2. Tampered tag fails, wipes pt_out, and leaves r_ctx.seq() == 0
+    let bad_ct = ct0
+    bad_ct[23] ^= 1u8
+    for i in 0..8u64 { pt_out[i] = 0xbbu8 }
+    assert (try r_ctx.open(b"aad-0", bad_ct, mut pt_out)) is .Err(.AuthFailed)
+    assert pt_out.eq([0u8; 8])
+    assert r_ctx.seq() == 0u64
+
+    // 3. Truncated (< 16-byte) ciphertext fails, wipes pt_out, and leaves r_ctx.seq() == 0
+    for i in 0..8u64 { pt_out[i] = 0xccu8 }
+    assert (try r_ctx.open(b"aad-0", ct0[0..15], mut pt_out)) is .Err(.AuthFailed)
+    assert pt_out.eq([0u8; 8])
+    assert r_ctx.seq() == 0u64
+
+    // 4. Out-of-order ct1 (seq=1) while r_ctx is still at seq=0 fails and leaves r_ctx.seq() == 0
+    assert (try r_ctx.open(b"aad-1", ct1, mut pt_out)) is .Err(.AuthFailed)
+    assert r_ctx.seq() == 0u64
+
+    // 5. Genuine ct0 STILL opens cleanly at seq=0, advancing seq to 1, and ct1 then opens at seq=1!
+    let n0 = r_ctx.open(b"aad-0", ct0, mut pt_out)?
+    assert n0 == 8u64 && pt_out.eq(b"msg-zero") && r_ctx.seq() == 1u64
+    let n1 = r_ctx.open(b"aad-1", ct1, mut pt_out)?
+    assert n1 == 8u64 && pt_out.eq(b"msg-one!") && r_ctx.seq() == 2u64
+
+    // 6. Compressed SEC1 P-256 public key (33 bytes) MUST be rejected per RFC 9180 §7.1.1
+    let compressed33 = signet.curve.p256_public_key_compressed(sk_r)?
+    assert (try signet.hpke.setup_base_sender(suite, compressed33, b"ctx", ikm_e, mut enc)) is .Err(.InvalidKey)
+    assert (try signet.hpke.setup_base_recipient(suite, compressed33, sk_r, b"ctx")) is .Err(.InvalidKey)
+
+    // 7. Short ikm (< Nsk) rejected in derive_keypair
+    let short_sk = [0u8; 32]
+    let short_pk = [0u8; 65]
+    assert (try signet.hpke.derive_keypair(suite.kem, [0x42u8; 31], mut short_sk, mut short_pk)) is .Err(.InvalidKey)
+
+    // 8. VerifyPSKInputs rejects empty or inconsistent PSK / PSK ID
+    let empty: [u8; 0] = []
+    assert (try signet.hpke.setup_psk_sender(suite, pk_r, b"ctx", empty, empty, ikm_e, mut enc)) is .Err(.InvalidKey)
+    assert (try signet.hpke.setup_psk_sender(suite, pk_r, b"ctx", b"psk-bytes", empty, ikm_e, mut enc)) is .Err(.InvalidKey)
+    assert (try signet.hpke.setup_psk_sender(suite, pk_r, b"ctx", empty, b"psk-id", ikm_e, mut enc)) is .Err(.InvalidKey)
+
+    // 9. Large info & exporter_context (> 512 bytes) and export > 255 * Nh limit check
+    let big_info = [0x5au8; 700]
+    let big_exp_ctx = [0xa5u8; 700]
+    let (s_big, _) = signet.hpke.setup_base_sender(suite, pk_r, big_info, ikm_e, mut enc)?
+    let r_big = signet.hpke.setup_base_recipient(suite, enc, sk_r, big_info)?
+    let exp_s = [0u8; 64]
+    let exp_r = [0u8; 64]
+    s_big.export(big_exp_ctx, mut exp_s)?
+    r_big.export(big_exp_ctx, mut exp_r)?
+    assert exp_s.eq(exp_r)
+
+    let too_big: Vec<u8> = Vec.with_capacity(8161u64)
+    for _ in 0..8161u64 { too_big.push(0u8) }
+    assert (try s_big.export(empty, mut too_big)) is .Err(.LimitExceeded)
+
+    // 10. BufferTooSmall does not advance seq on seal or open
+    let tiny = [0u8; 4]
+    assert s_big.seq() == 0u64
+    assert (try s_big.seal(b"aad", b"payload", mut tiny)) is .Err(.BufferTooSmall { required: 23u64 })
+    assert s_big.seq() == 0u64
+
+    let valid_ct = [0u8; 23]
+    let _ = s_big.seal(b"aad", b"payload", mut valid_ct)?
+    assert r_big.seq() == 0u64
+    assert (try r_big.open(b"aad", valid_ct, mut tiny)) is .Err(.BufferTooSmall { required: 7u64 })
+    assert r_big.seq() == 0u64
+
+    s_ctx.wipe()
+    r_ctx.wipe()
+    assert s_ctx.key_bytes().eq([0u8; 16])
+    assert s_ctx.base_nonce_bytes().eq([0u8; 12])
+    assert s_ctx.exporter_secret_bytes().eq([0u8; 32])
+    assert s_ctx.seq() == 0u64
+    s_big.wipe()
+    r_big.wipe()
+}
+
+test "RFC 9180 A.3.4 P-256 AuthPSK and IETF HPKE-bis D.2/D.3/D.5 empty and zero-byte inputs" {
+    // 1. RFC 9180 A.3.4 P-256 AuthPSK
+    let suite_p256 = signet.hpke.Suite.new(.DhkemP256HkdfSha256, .HkdfSha256, .Aes128Gcm)
+    let info = hpke_hex(b"4f6465206f6e2061204772656369616e2055726e")?
+    let ikm_e = hpke_hex(b"3c1fceb477ec954c8d58ef3249e4bb4c38241b5925b95f7486e4d9f1d0d35fbb")?
+    let ikm_r = hpke_hex(b"abcc2da5b3fa81d8aabd91f7f800a8ccf60ec37b1b585a5d1d1ac77f258b6cca")?
+    let ikm_s = hpke_hex(b"6262031f040a9db853edd6f91d2272596eabbc78a2ed2bd643f770ecd0f19b82")?
+    let psk = hpke_hex(b"0247fd33b913760fa1fa51e1892d9f307fbe65eb171e8132c2af18555a738b82")?
+    let psk_id = hpke_hex(b"456e6e796e20447572696e206172616e204d6f726961")?
+    let pt = hpke_hex(b"4265617574792069732074727574682c20747275746820626561757479")?
+
+    let sk_r = [0u8; 32]
+    let pk_r = [0u8; 65]
+    let _ = signet.hpke.derive_keypair(suite_p256.kem, ikm_r.view_of(), mut sk_r, mut pk_r)?
+    let sk_s = [0u8; 32]
+    let pk_s = [0u8; 65]
+    let _ = signet.hpke.derive_keypair(suite_p256.kem, ikm_s.view_of(), mut sk_s, mut pk_s)?
+
+    let enc65 = [0u8; 65]
+    let ct45 = [0u8; 45]
+    let pt29 = [0u8; 29]
+    let _ = signet.hpke.seal_auth_psk(suite_p256, pk_r, info.view_of(), b"Count-0", pt.view_of(), psk.view_of(), psk_id.view_of(), sk_s, ikm_e.view_of(), mut enc65, mut ct45)?
+    assert ct45.eq(hpke_hex(b"b9f36d58d9eb101629a3e5a7b63d2ee4af42b3644209ab37e0a272d44365407db8e655c72e4fa46f4ff81b9246")?.view_of())
+    let _ = signet.hpke.open_auth_psk(suite_p256, enc65, sk_r, info.view_of(), b"Count-0", ct45, psk.view_of(), psk_id.view_of(), pk_s, mut pt29)?
+    assert pt29.eq(pt.view_of())
+
+    // 2. IETF HPKE-bis Appendix D.2: Empty pt, empty aad, and embedded zero bytes
+    let suite_x = signet.hpke.Suite.new(.DhkemX25519HkdfSha256, .HkdfSha256, .Aes128Gcm)
+    let ikm_ex = hpke_hex(b"7268600d403fce431561aef583ee1613527cff655c1343f29812e66706df3234")?
+    let ikm_rx = hpke_hex(b"6db9df30aa07dd42ee5e8181afdb977e538f5e1fec8a06223f33f7013e525037")?
+    let sk_rx = [0u8; 32]
+    let pk_rx = [0u8; 32]
+    let _ = signet.hpke.derive_keypair(suite_x.kem, ikm_rx.view_of(), mut sk_rx, mut pk_rx)?
+
+    let enc32 = [0u8; 32]
+    let (s_d2, _) = signet.hpke.setup_base_sender(suite_x, pk_rx, info.view_of(), ikm_ex.view_of(), mut enc32)?
+    let r_d2 = signet.hpke.setup_base_recipient(suite_x, enc32, sk_rx, info.view_of())?
+
+    let empty: [u8; 0] = []
+    let ct16 = [0u8; 16]
+    let empty_out: [u8; 0] = []
+    // seq=0: empty pt
+    let n_ct0 = s_d2.seal(b"Count-0", empty, mut ct16)?
+    assert n_ct0 == 16u64 && ct16.eq(hpke_hex(b"3f431133aa05608a56675bec51d03e0f")?.view_of())
+    let n_pt0 = r_d2.open(b"Count-0", ct16, mut empty_out)?
+    assert n_pt0 == 0u64
+
+    // seq=1: empty aad
+    let _ = s_d2.seal(empty, pt.view_of(), mut ct45)?
+    assert ct45.eq(hpke_hex(b"af2d7e9ac9ae7e270f46ba1f975be53c09f8d875bdc8535458c2494e8aa7d2bb71109b5730bb714a8e64e5cc16")?.view_of())
+    let _ = r_d2.open(empty, ct45, mut pt29)?
+    assert pt29.eq(pt.view_of())
+
+    s_d2.wipe()
+    r_d2.wipe()
+
+    // 3. IETF HPKE-bis Appendix D.3: Empty info
+    let (s_d3, _) = signet.hpke.setup_base_sender(suite_x, pk_rx, empty, ikm_ex.view_of(), mut enc32)?
+    assert s_d3.key_bytes().eq(hpke_hex(b"a9b96236b306695e8729863403f68d4f")?.view_of())
+    assert s_d3.base_nonce_bytes().eq(hpke_hex(b"0816b7f1635cce3ee2a7f611")?.view_of())
+    let _ = s_d3.seal(b"Count-0", pt.view_of(), mut ct45)?
+    assert ct45.eq(hpke_hex(b"2a19b5c53b9bc4d52723cfa64b0c0532b9fd5473e8c1105285be1a5fd763463c3d34236f5d26ebfe906277e094")?.view_of())
+    let r_d3 = signet.hpke.setup_base_recipient(suite_x, enc32, sk_rx, empty)?
+    let _ = r_d3.open(b"Count-0", ct45, mut pt29)?
+    assert pt29.eq(pt.view_of())
+    s_d3.wipe()
+    r_d3.wipe()
+
+    // 4. IETF HPKE-bis Appendix D.5: PSK and psk_id with leading/embedded zero bytes
+    let ikm_e5 = hpke_hex(b"78628c354e46f3e169bd231be7b2ff1c77aa302460a26dbfa15515684c00130b")?
+    let ikm_r5 = hpke_hex(b"d4a09d09f575fef425905d2ab396c1449141463f698f8efdb7accfaff8995098")?
+    let psk5 = hpke_hex(b"0000000000000000111111111111111100000000000000002222222222222222")?
+    let psk_id5 = hpke_hex(b"0050534b00696400")?
+    let sk_r5 = [0u8; 32]
+    let pk_r5 = [0u8; 32]
+    let _ = signet.hpke.derive_keypair(suite_x.kem, ikm_r5.view_of(), mut sk_r5, mut pk_r5)?
+    let _ = signet.hpke.seal_psk(suite_x, pk_r5, info.view_of(), b"Count-0", pt.view_of(), psk5.view_of(), psk_id5.view_of(), ikm_e5.view_of(), mut enc32, mut ct45)?
+    assert ct45.eq(hpke_hex(b"cf34c6d0f86cd81c527cff7a2a20541cd017877d6e95f82f9dc13e6937bef65723bf43d4a2362690c20591ce67")?.view_of())
+    let _ = signet.hpke.open_psk(suite_x, enc32, sk_r5, info.view_of(), b"Count-0", ct45, psk5.view_of(), psk_id5.view_of(), mut pt29)?
+    assert pt29.eq(pt.view_of())
+}

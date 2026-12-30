@@ -1,0 +1,81 @@
+namespace signet.encoding
+
+priv fn pem_line_matches(line: [u8], prefix: [u8], label: [u8]) -> bool {
+    if line.len() != prefix.len() + label.len() + 5u64 { return false }
+    line[0u64..prefix.len()].eq(prefix) && line[prefix.len()..prefix.len() + label.len()].eq(label) && line[prefix.len() + label.len()..line.len()].eq(b"-----")
+}
+
+priv fn pem_decode_inner(pem: [u8], label: [u8], mut out: [u8]) -> u64 fails { signet.Error } {
+    let scratch: Vec<u8> = Vec.new()
+    defer signet.wipe(mut scratch)
+    let pos = 0u64
+    let begun = false
+    let ended = false
+    while pos < pem.len() {
+        let start = pos
+        while pos < pem.len() && pem[pos] != '\n' { pos += 1u64 }
+        let end = pos
+        if pos < pem.len() { pos += 1u64 }
+        if end > start && pem[end - 1u64] == '\r' { end -= 1u64 }
+        let line = pem[start..end]
+        if !begun {
+            if pem_line_matches(line, b"-----BEGIN ", label) { begun = true }
+        } else if pem_line_matches(line, b"-----END ", label) {
+            ended = true
+            break
+        } else {
+            for ch in line { scratch.push(ch) }
+        }
+    }
+    if !begun || !ended { fail signet.Error.InvalidEncoding }
+    base64_decode(scratch, mut out, .Standard)?
+}
+
+pub fn pem_decode(pem: [u8], expected_label: [u8], mut der_out: [u8]) -> u64 fails { signet.Error } {
+    let result = try pem_decode_inner(pem, expected_label, mut der_out)
+    match result {
+        .Ok(n) => n,
+        .Err(e) => { signet.wipe(mut der_out); fail e }
+    }
+}
+
+pub fn pem_decode_alloc(pem: [u8], expected_label: [u8]) -> Vec<u8> fails { signet.Error } {
+    let out: Vec<u8> = Vec.with_capacity(pem.len())
+    for _ in 0..pem.len() { out.push(0u8) }
+    let n = pem_decode(pem, expected_label, mut out)?
+    out.truncate(n)
+    out
+}
+
+pub fn pem_encode(label: [u8], der: [u8], mut out: [u8]) -> u64 fails { signet.Error } {
+    let encoded_len = base64_encoded_len(der.len(), .Standard)?
+    let lines = if encoded_len == 0u64 { 0u64 } else { (encoded_len - 1u64) / 64u64 + 1u64 }
+    if label.len() > (std.u64.MAX - 32u64 - encoded_len - lines) / 2u64 { fail signet.Error.LimitExceeded }
+    let needed = 32u64 + label.len() * 2u64 + encoded_len + lines
+    if out.len() < needed { fail signet.Error.BufferTooSmall { required: needed } }
+    let encoded = base64_encode_alloc(der, .Standard)?
+    defer encoded.zeroize()
+    let pos = 0u64
+    for ch in b"-----BEGIN " { out[pos] = ch; pos += 1u64 }
+    for ch in label { out[pos] = ch; pos += 1u64 }
+    for ch in b"-----\n" { out[pos] = ch; pos += 1u64 }
+    for i in 0..encoded.len() {
+        out[pos] = encoded[i]; pos += 1u64
+        if (i + 1u64) % 64u64 == 0u64 || i + 1u64 == encoded.len() { out[pos] = '\n'; pos += 1u64 }
+    }
+    for ch in b"-----END " { out[pos] = ch; pos += 1u64 }
+    for ch in label { out[pos] = ch; pos += 1u64 }
+    for ch in b"-----\n" { out[pos] = ch; pos += 1u64 }
+    pos
+}
+
+pub fn pem_encode_alloc(label: [u8], der: [u8]) -> Vec<u8> fails { signet.Error } {
+    let encoded_len = base64_encoded_len(der.len(), .Standard)?
+    let lines = if encoded_len == 0u64 { 0u64 } else { (encoded_len - 1u64) / 64u64 + 1u64 }
+    if label.len() > (std.u64.MAX - 32u64 - encoded_len - lines) / 2u64 { fail signet.Error.LimitExceeded }
+    let needed = 32u64 + 2u64 * label.len() + encoded_len + lines
+    let out: Vec<u8> = Vec.with_capacity(needed)
+    for _ in 0..needed { out.push(0u8) }
+    let _ = pem_encode(label, der, mut out)?
+    out
+}

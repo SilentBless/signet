@@ -1,0 +1,326 @@
+namespace suite.secp256k1
+
+priv fn hex32(h: [u8]) -> [u8; 32] fails { signet.Error } {
+    let out = [0u8; 32]
+    let n = signet.encoding.hex_decode(h, mut out)?
+    assert n == 32u64
+    out
+}
+
+priv fn hex33(h: [u8]) -> [u8; 33] fails { signet.Error } {
+    let out = [0u8; 33]
+    let n = signet.encoding.hex_decode(h, mut out)?
+    assert n == 33u64
+    out
+}
+
+priv fn hex64(h: [u8]) -> [u8; 64] fails { signet.Error } {
+    let out = [0u8; 64]
+    let n = signet.encoding.hex_decode(h, mut out)?
+    assert n == 64u64
+    out
+}
+
+priv fn hex65(h: [u8]) -> [u8; 65] fails { signet.Error } {
+    let out = [0u8; 65]
+    let n = signet.encoding.hex_decode(h, mut out)?
+    assert n == 65u64
+    out
+}
+
+test "secp256k1 generator, negation, scalar bounds, and commutative ECDH" {
+    let sk1 = hex32(b"0000000000000000000000000000000000000000000000000000000000000001")?
+    let g_uncomp = hex65(b"0479be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8")?
+    let g_comp = hex33(b"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798")?
+    let gx = hex32(b"79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798")?
+
+    let pub1 = signet.curve.secp256k1_public_key(sk1)?
+    let pub1_comp = signet.curve.secp256k1_public_key_compressed(sk1)?
+    let (pub1_x, parity1) = signet.curve.secp256k1_xonly_public_key(sk1)?
+    assert pub1.eq(g_uncomp)
+    assert pub1_comp.eq(g_comp)
+    assert pub1_x.eq(gx)
+    assert parity1 == 0u8
+
+    // (n - 1) * G = -G = (GX, p - GY) with odd Y
+    let sk_nm1 = hex32(b"fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364140")?
+    let neg_g_comp = signet.curve.secp256k1_public_key_compressed(sk_nm1)?
+    let (neg_gx, neg_parity) = signet.curve.secp256k1_xonly_public_key(sk_nm1)?
+    assert neg_g_comp[0] == 0x03u8
+    assert neg_g_comp[1..33].eq(gx)
+    assert neg_gx.eq(gx)
+    assert neg_parity == 1u8
+
+    // Out-of-range secrets (0, n, 2^256 - 1) fail InvalidKey
+    let sk_zero = [0u8; 32]
+    let sk_n = hex32(b"fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141")?
+    let sk_ff = [0xffu8; 32]
+    assert (try signet.curve.secp256k1_public_key(sk_zero)) is .Err(.InvalidKey)
+    assert (try signet.curve.secp256k1_public_key(sk_n)) is .Err(.InvalidKey)
+    assert (try signet.curve.secp256k1_public_key_compressed(sk_ff)) is .Err(.InvalidKey)
+    assert (try signet.curve.secp256k1_xonly_public_key(sk_zero)) is .Err(.InvalidKey)
+
+    // ECDH commutativity across compressed and uncompressed SEC1 peer keys: a*(b*G) == b*(a*G)
+    let alice_sk = hex32(b"c90fdaa22168c234c4c6628b80dc1cd129024e088a67cc74020bbea63b14e5c9")?
+    let bob_sk = hex32(b"b7e151628aed2a6abf7158809cf4f3c762e7160f38b4da56a784d9045190cfef")?
+    let alice_pub65 = signet.curve.secp256k1_public_key(alice_sk)?
+    let alice_pub33 = signet.curve.secp256k1_public_key_compressed(alice_sk)?
+    let bob_pub65 = signet.curve.secp256k1_public_key(bob_sk)?
+    let bob_pub33 = signet.curve.secp256k1_public_key_compressed(bob_sk)?
+
+    let s_ab_65 = signet.curve.secp256k1_ecdh(alice_sk, bob_pub65)?
+    let s_ab_33 = signet.curve.secp256k1_ecdh(alice_sk, bob_pub33)?
+    let s_ba_65 = signet.curve.secp256k1_ecdh(bob_sk, alice_pub65)?
+    let s_ba_33 = signet.curve.secp256k1_ecdh(bob_sk, alice_pub33)?
+    assert s_ab_65.eq(s_ab_33)
+    assert s_ab_65.eq(s_ba_65)
+    assert s_ab_65.eq(s_ba_33)
+
+    let x_ab = signet.curve.secp256k1_ecdh_x(alice_sk, bob_pub33)?
+    let x_ba = signet.curve.secp256k1_ecdh_x(bob_sk, alice_pub65)?
+    assert x_ab.eq(x_ba)
+    assert x_ab.eq(s_ab_65[1..33])
+
+    // Off-curve and malformed peer SEC1 public keys fail InvalidKey
+    let bad_pub65 = bob_pub65
+    bad_pub65[64] ^= 1u8
+    assert (try signet.curve.secp256k1_ecdh(alice_sk, bad_pub65)) is .Err(.InvalidKey)
+    let bad_prefix = bob_pub33
+    bad_prefix[0] = 0x04u8
+    assert (try signet.curve.secp256k1_ecdh(alice_sk, bad_prefix)) is .Err(.InvalidKey)
+    assert (try signet.curve.secp256k1_ecdh(alice_sk, b"short")) is .Err(.InvalidKey)
+}
+
+test "BIP-340 official valid test vectors 0..4 and variable-length vectors 15..18" {
+    // Vector 0..3: sign + xonly pubkey + verify
+    let sign_cases: [([u8], [u8], [u8], [u8], [u8]); 4] = [
+        (
+            b"0000000000000000000000000000000000000000000000000000000000000003",
+            b"F9308A019258C31049344F85F89D5229B531C845836F99B08601F113BCE036F9",
+            b"0000000000000000000000000000000000000000000000000000000000000000",
+            b"0000000000000000000000000000000000000000000000000000000000000000",
+            b"E907831F80848D1069A5371B402410364BDF1C5F8307B0084C55F1CE2DCA821525F66A4A85EA8B71E482A74F382D2CE5EBEEE8FDB2172F477DF4900D310536C0",
+        ),
+        (
+            b"B7E151628AED2A6ABF7158809CF4F3C762E7160F38B4DA56A784D9045190CFEF",
+            b"DFF1D77F2A671C5F36183726DB2341BE58FEAE1DA2DECED843240F7B502BA659",
+            b"0000000000000000000000000000000000000000000000000000000000000001",
+            b"243F6A8885A308D313198A2E03707344A4093822299F31D0082EFA98EC4E6C89",
+            b"6896BD60EEAE296DB48A229FF71DFE071BDE413E6D43F917DC8DCF8C78DE33418906D11AC976ABCCB20B091292BFF4EA897EFCB639EA871CFA95F6DE339E4B0A",
+        ),
+        (
+            b"C90FDAA22168C234C4C6628B80DC1CD129024E088A67CC74020BBEA63B14E5C9",
+            b"DD308AFEC5777E13121FA72B9CC1B7CC0139715309B086C960E18FD969774EB8",
+            b"C87AA53824B4D7AE2EB035A2B5BBBCCC080E76CDC6D1692C4B0B62D798E6D906",
+            b"7E2D58D8B3BCDF1ABADEC7829054F90DDA9805AAB56C77333024B9D0A508B75C",
+            b"5831AAEED7B44BB74E5EAB94BA9D4294C49BCF2A60728D8B4C200F50DD313C1BAB745879A5AD954A72C45A91C3A51D3C7ADEA98D82F8481E0E1E03674A6F3FB7",
+        ),
+        (
+            b"0B432B2677937381AEF05BB02A66ECD012773062CF3FA2549E44F58ED2401710",
+            b"25D1DFF95105F5253C4022F628A996AD3A0D95FBF21D468A1B33F8C160D8F517",
+            b"FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF",
+            b"FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF",
+            b"7EB0509757E246F19449885651611CB965ECC1A187DD51B64FDA1EDC9637D5EC97582B9CB13DB3933705B32BA982AF5AF25FD78881EBB32771FC5922EFC66EA3",
+        ),
+    ]
+    for (sk_h, pk_h, aux_h, msg_h, sig_h) in sign_cases {
+        let sk = hex32(sk_h)?
+        let expected_pk = hex32(pk_h)?
+        let aux = hex32(aux_h)?
+        let msg = hex32(msg_h)?
+        let expected_sig = hex64(sig_h)?
+
+        let (derived_pk, _) = signet.curve.secp256k1_xonly_public_key(sk)?
+        assert derived_pk.eq(expected_pk)
+
+        let sig = signet.curve.secp256k1_schnorr_sign(sk, msg, aux)?
+        assert sig.eq(expected_sig)
+        let _ = signet.curve.secp256k1_schnorr_verify(expected_pk, msg, sig)?
+    }
+
+    let th_abc = signet.curve.secp256k1_bip340_tagged_hash(b"BIP0340/challenge", b"abc")
+    let expected_th = hex32(b"770a5b7e7c304bbcc3ea107343ff951dd404312ef418db0c3b94e2ebfbb50087")?
+    assert th_abc.eq(expected_th)
+
+    // Vector 4: verify-only vector with small r (leading zero bytes)
+    let pk4 = hex32(b"D69C3509BB99E412E68B0FE8544E72837DFA30746D8BE2AA65975F29D22DC7B9")?
+    let msg4 = hex32(b"4DF3C3F68FCC83B27E9D42C90431A72499F17875C81A599B566C9889B9696703")?
+    let sig4 = hex64(b"00000000000000000000003B78CE563F89A0ED9414F5AA28AD0D96D6795F9C6376AFB1548AF603B3EB45C9F8207DEE1060CB71C04E80F593060B07D28308D7F4")?
+    let _ = signet.curve.secp256k1_schnorr_verify(pk4, msg4, sig4)?
+
+    // Vectors 15..18: variable-length messages (0, 1, 17, 100 bytes)
+    let sk_var = hex32(b"0340034003400340034003400340034003400340034003400340034003400340")?
+    let pk_var = hex32(b"778CAA53B4393AC467774D09497A87224BF9FAB6F6E68B23086497324D6FD117")?
+    let aux_zero = [0u8; 32]
+    let (derived_var_pk, _) = signet.curve.secp256k1_xonly_public_key(sk_var)?
+    assert derived_var_pk.eq(pk_var)
+
+    let var_cases: [([u8], [u8]); 4] = [
+        (b"", b"71535DB165ECD9FBBC046E5FFAEA61186BB6AD436732FCCC25291A55895464CF6069CE26BF03466228F19A3A62DB8A649F2D560FAC652827D1AF0574E427AB63"),
+        (b"11", b"08A20A0AFEF64124649232E0693C583AB1B9934AE63B4C3511F3AE1134C6A303EA3173BFEA6683BD101FA5AA5DBC1996FE7CACFC5A577D33EC14564CEC2BACBF"),
+        (b"0102030405060708090A0B0C0D0E0F1011", b"5130F39A4059B43BC7CAC09A19ECE52B5D8699D1A71E3C52DA9AFDB6B50AC370C4A482B77BF960F8681540E25B6771ECE1E5A37FD80E5A51897C5566A97EA5A5"),
+        (b"99999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999", b"403B12B0D8555A344175EA7EC746566303321E5DBFA8BE6F091635163ECA79A8585ED3E3170807E7C03B720FC54C7B23897FCBA0E9D0B4A06894CFD249F22367"),
+    ]
+    for (msg_h, sig_h) in var_cases {
+        let msg_vec = signet.encoding.hex_decode_alloc(msg_h)?
+        let expected_sig = hex64(sig_h)?
+        let sig = signet.curve.secp256k1_schnorr_sign(sk_var, msg_vec.view_of(), aux_zero)?
+        assert sig.eq(expected_sig)
+        let _ = signet.curve.secp256k1_schnorr_verify(pk_var, msg_vec.view_of(), sig)?
+    }
+}
+
+test "BIP-340 official invalid test vectors 5..14 reject off-curve, odd-R, infinite-R, r>=p, s>=n" {
+    let invalid_cases: [([u8], [u8], [u8]); 10] = [
+        // 5: public key not on curve
+        (
+            b"EEFDEA4CDB677750A420FEE807EACF21EB9898AE79B9768766E4FAA04A2D4A34",
+            b"243F6A8885A308D313198A2E03707344A4093822299F31D0082EFA98EC4E6C89",
+            b"6CFF5C3BA86C69EA4B7376F31A9BCB4F74C1976089B2D9963DA2E5543E17776969E89B4C5564D00349106B8497785DD7D1D713A8AE82B32FA79D5F7FC407D39B",
+        ),
+        // 6: has_even_y(R) is false
+        (
+            b"DFF1D77F2A671C5F36183726DB2341BE58FEAE1DA2DECED843240F7B502BA659",
+            b"243F6A8885A308D313198A2E03707344A4093822299F31D0082EFA98EC4E6C89",
+            b"FFF97BD5755EEEA420453A14355235D382F6472F8568A18B2F057A14602975563CC27944640AC607CD107AE10923D9EF7A73C643E166BE5EBEAFA34B1AC553E2",
+        ),
+        // 7: negated message
+        (
+            b"DFF1D77F2A671C5F36183726DB2341BE58FEAE1DA2DECED843240F7B502BA659",
+            b"243F6A8885A308D313198A2E03707344A4093822299F31D0082EFA98EC4E6C89",
+            b"1FA62E331EDBC21C394792D2AB1100A7B432B013DF3F6FF4F99FCB33E0E1515F28890B3EDB6E7189B630448B515CE4F8622A954CFE545735AAEA5134FCCDB2BD",
+        ),
+        // 8: negated s value
+        (
+            b"DFF1D77F2A671C5F36183726DB2341BE58FEAE1DA2DECED843240F7B502BA659",
+            b"243F6A8885A308D313198A2E03707344A4093822299F31D0082EFA98EC4E6C89",
+            b"6CFF5C3BA86C69EA4B7376F31A9BCB4F74C1976089B2D9963DA2E5543E177769961764B3AA9B2FFCB6EF947B6887A226E8D7C93E00C5ED0C1834FF0D0C2E6DA6",
+        ),
+        // 9: sG - eP is infinite (r = 0)
+        (
+            b"DFF1D77F2A671C5F36183726DB2341BE58FEAE1DA2DECED843240F7B502BA659",
+            b"243F6A8885A308D313198A2E03707344A4093822299F31D0082EFA98EC4E6C89",
+            b"0000000000000000000000000000000000000000000000000000000000000000123DDA8328AF9C23A94C1FEECFD123BA4FB73476F0D594DCB65C6425BD186051",
+        ),
+        // 10: sG - eP is infinite (r = 1)
+        (
+            b"DFF1D77F2A671C5F36183726DB2341BE58FEAE1DA2DECED843240F7B502BA659",
+            b"243F6A8885A308D313198A2E03707344A4093822299F31D0082EFA98EC4E6C89",
+            b"00000000000000000000000000000000000000000000000000000000000000017615FBAF5AE28864013C099742DEADB4DBA87F11AC6754F93780D5A1837CF197",
+        ),
+        // 11: sig[0..32] is not an X coordinate on the curve
+        (
+            b"DFF1D77F2A671C5F36183726DB2341BE58FEAE1DA2DECED843240F7B502BA659",
+            b"243F6A8885A308D313198A2E03707344A4093822299F31D0082EFA98EC4E6C89",
+            b"4A298DACAE57395A15D0795DDBFD1DCB564DA82B0F269BC70A74F8220429BA1D69E89B4C5564D00349106B8497785DD7D1D713A8AE82B32FA79D5F7FC407D39B",
+        ),
+        // 12: sig[0..32] == p
+        (
+            b"DFF1D77F2A671C5F36183726DB2341BE58FEAE1DA2DECED843240F7B502BA659",
+            b"243F6A8885A308D313198A2E03707344A4093822299F31D0082EFA98EC4E6C89",
+            b"FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEFFFFFC2F69E89B4C5564D00349106B8497785DD7D1D713A8AE82B32FA79D5F7FC407D39B",
+        ),
+        // 13: sig[32..64] == n
+        (
+            b"DFF1D77F2A671C5F36183726DB2341BE58FEAE1DA2DECED843240F7B502BA659",
+            b"243F6A8885A308D313198A2E03707344A4093822299F31D0082EFA98EC4E6C89",
+            b"6CFF5C3BA86C69EA4B7376F31A9BCB4F74C1976089B2D9963DA2E5543E177769FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141",
+        ),
+        // 14: pk == p + 1
+        (
+            b"FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEFFFFFC30",
+            b"243F6A8885A308D313198A2E03707344A4093822299F31D0082EFA98EC4E6C89",
+            b"6CFF5C3BA86C69EA4B7376F31A9BCB4F74C1976089B2D9963DA2E5543E17776969E89B4C5564D00349106B8497785DD7D1D713A8AE82B32FA79D5F7FC407D39B",
+        ),
+    ]
+    for (pk_h, msg_h, sig_h) in invalid_cases {
+        let pk = hex32(pk_h)?
+        let msg = hex32(msg_h)?
+        let sig = hex64(sig_h)?
+        assert (try signet.curve.secp256k1_schnorr_verify(pk, msg, sig)) is .Err(.AuthFailed)
+    }
+}
+
+test "RFC 6979 deterministic ECDSA vectors, public key recovery (recid 0..=2), and high-S malleability rejection" {
+    let cases: [([u8], [u8], [u8], u8); 4] = [
+        (
+            b"0000000000000000000000000000000000000000000000000000000000000001",
+            b"Satoshi Nakamoto",
+            b"934b1ea10a4b3c1757e2b0c017d0b6143ce3c9a7e6a4a49860d7a6ab210ee3d82442ce9d2b916064108014783e923ec36b49743e2ffa1c4496f01a512aafd9e5",
+            1u8,
+        ),
+        (
+            b"0000000000000000000000000000000000000000000000000000000000000001",
+            b"sample",
+            b"58db657bcd631038bea07b4941172f0167aca98f12b55e3176bd1c35435d65013a78e73d8ff8ab554e13c10f6390d81a882f91945d6275493882676170b53a57",
+            1u8,
+        ),
+        (
+            b"e8f32e723decf4051aefac8e2c93c9c5b214313817cdb01a1494b917c8436b35",
+            b"test",
+            b"ccaf155d7476c9701d3ab09ad79c40ef593334e1822ef5734258b9e75ba48a4749b6a483c2b7a8df305825c6d4c9347944488e0bff3ae6d269670786fea4a790",
+            1u8,
+        ),
+        (
+            b"47a06a9f062a53c6161318a0f9d13c380736808a2f7f40b50d86c26f13a9f7e1",
+            b"",
+            b"2a0aec8d39a1efa786243142459df178e1e9131211bedd520ea9bc8084997c0744cc48e223a9a8bc3fa086ad231beb186aebfa6d84e380b8023c870578dbb21c",
+            0u8,
+        ),
+    ]
+
+    for (sk_h, msg, expected_sig_h, expected_recid) in cases {
+        let sk = hex32(sk_h)?
+        let expected_sig = hex64(expected_sig_h)?
+        let pub65 = signet.curve.secp256k1_public_key(sk)?
+        let pub33 = signet.curve.secp256k1_public_key_compressed(sk)?
+        let digest = signet.hash.sha256(msg)
+
+        let (sig, recid) = signet.curve.secp256k1_ecdsa_sign_sha256(sk, msg)?
+        assert sig.eq(expected_sig)
+        assert recid == expected_recid
+
+        let _ = signet.curve.secp256k1_ecdsa_verify_sha256(pub65, msg, sig)?
+        let _ = signet.curve.secp256k1_ecdsa_verify_sha256(pub33, msg, sig)?
+        let _ = signet.curve.secp256k1_ecdsa_verify_digest(pub65, digest, sig)?
+
+        let recovered = signet.curve.secp256k1_ecdsa_recover(digest, sig, recid)?
+        assert recovered.eq(pub65)
+    }
+
+    // High-S malleability check on vector 0: s' = n - s > n / 2
+    let sk1 = hex32(b"0000000000000000000000000000000000000000000000000000000000000001")?
+    let pub1 = signet.curve.secp256k1_public_key(sk1)?
+    let d_satoshi = signet.hash.sha256(b"Satoshi Nakamoto")
+    let high_s_sig = hex64(b"934b1ea10a4b3c1757e2b0c017d0b6143ce3c9a7e6a4a49860d7a6ab210ee3d8dbbd3162d46e9f9bef7feb87c16dc13b4f6568a87f4e83f728e2443ba586675c")?
+
+    assert (try signet.curve.secp256k1_ecdsa_verify_digest(pub1, d_satoshi, high_s_sig)) is .Err(.AuthFailed)
+    assert (try signet.curve.secp256k1_ecdsa_verify_sha256(pub1, b"Satoshi Nakamoto", high_s_sig)) is .Err(.AuthFailed)
+    assert (try signet.curve.secp256k1_ecdsa_recover(d_satoshi, high_s_sig, 0u8)) is .Err(.AuthFailed)
+    let _ = signet.curve.secp256k1_ecdsa_verify_digest_allow_high_s(pub1, d_satoshi, high_s_sig)?
+
+    // Overflow Rx >= n vector (Rx = n + 2 < p, r = 2, s = 3, z = 5, recid = 2)
+    let pub_over = hex65(b"04e96d0186d1fac4c98e43b1f5487105076745022befa3484190b4251038e5535d6eb1a6548b01c11fba4a0db0ee90a6503a8d5fe841fb8e2b8facfa6c62d4a777")?
+    let sig_over = hex64(b"00000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000003")?
+    let d_over = hex32(b"0000000000000000000000000000000000000000000000000000000000000005")?
+    let rec_over = signet.curve.secp256k1_ecdsa_recover(d_over, sig_over, 2u8)?
+    assert rec_over.eq(pub_over)
+    let _ = signet.curve.secp256k1_ecdsa_verify_digest(pub_over, d_over, sig_over)?
+
+    // RFC 6979 bits2octets boundary: digest32 = 0xff..ff >= n reduces modulo n
+    let d_ff = [0xffu8; 32]
+    let expected_ff_sig = hex64(b"7cb38cc5712e9e11a767615f6080dbc111c9cdd613eb98999fd92a86bafd45407923ca1f4d03471d2866f776ef8a6d3cac099b427331aeb245aa9dafeddcf115")?
+    let (sig_ff, rec_ff) = signet.curve.secp256k1_ecdsa_sign_digest(sk1, d_ff)?
+    assert sig_ff.eq(expected_ff_sig)
+    assert rec_ff == 0u8
+    let _ = signet.curve.secp256k1_ecdsa_verify_digest(pub1, d_ff, sig_ff)?
+    assert signet.curve.secp256k1_ecdsa_recover(d_ff, sig_ff, rec_ff)?.eq(pub1)
+    let _ = signet.curve.secp256k1_ecdsa_verify_sha256_allow_high_s(pub1, b"Satoshi Nakamoto", high_s_sig)?
+
+    // Invalid recovery_id > 3, r + n >= p with recid = 2, and zero scalar rejection
+    assert (try signet.curve.secp256k1_ecdsa_recover(d_satoshi, sig_over, 4u8)) is .Err(.AuthFailed)
+    let valid_low_sig = hex64(b"934b1ea10a4b3c1757e2b0c017d0b6143ce3c9a7e6a4a49860d7a6ab210ee3d82442ce9d2b916064108014783e923ec36b49743e2ffa1c4496f01a512aafd9e5")?
+    assert (try signet.curve.secp256k1_ecdsa_recover(d_satoshi, valid_low_sig, 2u8)) is .Err(.AuthFailed)
+    let zero_sig = [0u8; 64]
+    assert (try signet.curve.secp256k1_ecdsa_verify_digest(pub1, d_satoshi, zero_sig)) is .Err(.AuthFailed)
+}

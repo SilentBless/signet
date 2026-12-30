@@ -1,0 +1,132 @@
+namespace suite.encoding_pkix
+
+test "DER rejects noncanonical lengths, integers and bit strings" {
+    let bad_lengths: [[u8]; 3] = [b"\x04\x80", b"\x04\x81\x7f", b"\x04\x82\x00\x80"]
+    for input in bad_lengths {
+        let r = signet.encoding.DerReader.new(input)
+        assert (try r.read_octet_string()) is .Err(.InvalidEncoding)
+    }
+    let bad_integers: [[u8]; 3] = [b"\x02\x02\x00\x7f", b"\x02\x01\x80", b"\x02\x00"]
+    for input in bad_integers {
+        let r = signet.encoding.DerReader.new(input)
+        assert (try r.read_uint_bytes()) is .Err(.InvalidEncoding)
+    }
+    let r = signet.encoding.DerReader.new(b"\x03\x02\x01\x01")
+    assert (try r.read_bit_string_bytes()) is .Err(.InvalidEncoding)
+    let r = signet.encoding.DerReader.new(b"\x05\x00\x00")
+    r.read_null()?
+    assert (try r.expect_empty()) is .Err(.InvalidEncoding)
+}
+
+test "DER long lengths and PEM wrapped lines round trip" {
+    let payload = [0xabu8; 128]
+    let builder = signet.encoding.DerBuf.new()
+    builder.write_octet_string(payload)
+    let der = builder.into_bytes()
+    assert der[0u64] == 0x04u8
+    assert der[1u64] == 0x81u8
+    assert der[2u64] == 0x80u8
+    let reader = signet.encoding.DerReader.new(der)
+    assert reader.read_octet_string()?.eq(payload)
+    reader.expect_empty()?
+    let pem = signet.encoding.pem_encode_alloc(b"DATA", der)?
+    let decoded = signet.encoding.pem_decode_alloc(pem, b"DATA")?
+    assert decoded.view_of().eq(der)
+}
+
+test "RFC 8410 Ed25519 and X25519 keys round trip" {
+    let ed = signet.encoding.hex_decode_alloc(b"302e020100300506032b6570042204209d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")?
+    let seed = signet.encoding.pkcs8_parse_ed25519_seed(ed)?
+    let encoded = signet.encoding.pkcs8_encode_ed25519_seed(seed)
+    assert encoded.view_of().eq(ed)
+    let x = signet.encoding.hex_decode_alloc(b"302e020100300506032b656e0422042077076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a")?
+    let key = signet.encoding.pkcs8_parse_x25519_key(x)?
+    let encoded = signet.encoding.pkcs8_encode_x25519_key(key)
+    assert encoded.view_of().eq(x)
+    let spki = signet.encoding.hex_decode_alloc(b"302a300506032b6570032100d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a")?
+    let parsed = signet.encoding.spki_parse(spki)?
+    assert parsed.alg == .Ed25519
+    let encoded = signet.encoding.spki_encode_alloc(parsed.alg, parsed.public_key)?
+    assert encoded.view_of().eq(spki)
+    let rfc_private = signet.encoding.hex_decode_alloc(b"302e020100300506032b657004220420d4ee72dbf913584ad5b6d8f1f769f8ad3afe7c28cbf1d4fbe097a88f44755842")?
+    let rfc_seed = signet.encoding.pkcs8_parse_ed25519_seed(rfc_private)?
+    let encoded = signet.encoding.pkcs8_encode_ed25519_seed(rfc_seed)
+    assert encoded.view_of().eq(rfc_private)
+    let x_spki = signet.encoding.hex_decode_alloc(b"302a300506032b656e0321008520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a")?
+    let x_info = signet.encoding.spki_parse(x_spki)?
+    assert x_info.alg == .X25519
+    let encoded = signet.encoding.spki_encode_alloc(x_info.alg, x_info.public_key)?
+    assert encoded.view_of().eq(x_spki)
+    let pem = signet.encoding.pem_encode_alloc(b"PRIVATE KEY", ed)?
+    let decoded = signet.encoding.pem_decode_alloc(pem, b"PRIVATE KEY")?
+    assert decoded.view_of().eq(ed)
+}
+
+test "RFC 8410 public key PEM and PEM errors" {
+    let pem = b"-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAGb9ECWmEzf6FQbrBZ9w7lshQhqowtrbLDFw4rXAxZuE=\n-----END PUBLIC KEY-----\n"
+    let der = signet.encoding.pem_decode_alloc(pem, b"PUBLIC KEY")?
+    let info = signet.encoding.spki_parse(der)?
+    assert info.alg == .Ed25519
+    let expected = signet.encoding.hex_decode_alloc(b"19bf44096984cdfe8541bac167dc3b96c85086aa30b6b6cb0c5c38ad703166e1")?
+    assert info.public_key.eq(expected)
+    let encoded = signet.encoding.pem_encode_alloc(b"PUBLIC KEY", der)?
+    assert encoded.view_of().eq(pem)
+    let out = [0xffu8; 64]
+    assert (try signet.encoding.pem_decode(b"-----BEGIN PUBLIC KEY-----\nAAAA\n-----END WRONG-----\n", b"PUBLIC KEY", mut out)) is .Err(.InvalidEncoding)
+    assert signet.ct.is_zero_bytes(out)
+    assert (try signet.encoding.pem_decode(b"-----BEGIN PUBLIC KEY-----\nAA A\n-----END PUBLIC KEY-----\n", b"PUBLIC KEY", mut out)) is .Err(.InvalidEncoding)
+    assert signet.ct.is_zero_bytes(out)
+}
+
+test "RSA private key accepts only two-prime version and exact fields" {
+    let valid = b"\x30\x1b\x02\x01\x00\x02\x01\x01\x02\x01\x03\x02\x01\x05\x02\x01\x07\x02\x01\x0b\x02\x01\x0d\x02\x01\x11\x02\x01\x13"
+    let key = signet.encoding.pkcs1_parse_rsa_private(valid)?
+    assert key.n.eq(b"\x01")
+    assert key.qinv.eq(b"\x13")
+    let multiprime = b"\x30\x1b\x02\x01\x01\x02\x01\x01\x02\x01\x03\x02\x01\x05\x02\x01\x07\x02\x01\x0b\x02\x01\x0d\x02\x01\x11\x02\x01\x13"
+    assert (try signet.encoding.pkcs1_parse_rsa_private(multiprime)) is .Err(.InvalidEncoding)
+}
+
+test "algorithm identifiers and key formats reject incorrect parameters" {
+    let bad_ed = b"\x30\x0c\x30\x07\x06\x03\x2b\x65\x70\x05\x00\x03\x01\x00"
+    assert (try signet.encoding.spki_parse(bad_ed)) is .Err(.InvalidEncoding)
+    let bad_rsa = b"\x30\x10\x30\x0b\x06\x09\x2a\x86\x48\x86\xf7\x0d\x01\x01\x01\x03\x01\x00"
+    assert (try signet.encoding.spki_parse(bad_rsa)) is .Err(.InvalidEncoding)
+    for alg in [signet.encoding.KeyAlgorithm.EcP256, .EcP384, .EcSecp256k1, .RsaEncryption] {
+        let spki = signet.encoding.spki_encode_alloc(alg, b"\x04\x01\x02")?
+        let parsed = signet.encoding.spki_parse(spki)?
+        assert parsed.alg == alg
+        assert parsed.public_key.eq(b"\x04\x01\x02")
+        let pkcs8 = signet.encoding.pkcs8_encode_alloc(alg, b"\x01\x02")?
+        let info = signet.encoding.pkcs8_parse(pkcs8)?
+        assert info.alg == alg
+        assert info.private_key.eq(b"\x01\x02")
+    }
+    for alg in [signet.encoding.KeyAlgorithm.EcP256, .EcP384, .EcSecp256k1] {
+        let der = signet.encoding.sec1_encode_ec_private(b"\x01\x02", .Some(alg), .Some(b"\x04\x01"))
+        let key = signet.encoding.sec1_parse_ec_private(der, 2u64)?
+        assert key.scalar.eq(b"\x01\x02")
+        assert key.curve == .Some(alg)
+        if key.public_key is .Some(public_key) {
+            assert public_key.eq(b"\x04\x01")
+        } else { assert false }
+    }
+    let rsa = signet.encoding.pkcs1_encode_rsa_public(b"\x80", b"\x01\x00\x01")
+    let key = signet.encoding.pkcs1_parse_rsa_public(rsa)?
+    assert key.n.eq(b"\x80")
+    assert key.e.eq(b"\x01\x00\x01")
+}
+
+test "ECDSA signatures require positive minimal integers and complete input" {
+    let rs = [0x80u8, 0x01u8]
+    let out = [0u8; 20]
+    let n = signet.encoding.ecdsa_sig_to_der(rs, 1u64, mut out)?
+    assert out[0u64..n].eq(b"\x30\x07\x02\x02\x00\x80\x02\x01\x01")
+    let decoded = [0u8; 2]
+    signet.encoding.ecdsa_sig_from_der(out[0u64..n], 1u64, mut decoded)?
+    assert decoded.eq(rs)
+    let bad: [[u8]; 4] = [b"\x30\x07\x02\x02\x00\x7f\x02\x01\x01", b"\x30\x06\x02\x01\x00\x02\x01\x01", b"\x30\x06\x02\x01\x01\x02\x01\x00", b"\x30\x06\x02\x01\x01\x02\x01\x01\x00"]
+    for input in bad {
+        assert (try signet.encoding.ecdsa_sig_from_der(input, 1u64, mut decoded)) is .Err(.InvalidEncoding)
+    }
+}

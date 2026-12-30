@@ -1,0 +1,162 @@
+namespace suite.ml_dsa
+
+// NIST ACVP-Server, ML-DSA-keyGen-FIPS204, tcIds 1, 26, and 51.
+// Store SHA3-256 digests of the published keys to keep the fixtures small.
+test "ML-DSA key generation matches NIST ACVP vectors" {
+    let seed = [0u8; 32]
+    let pkh = [0u8; 32]
+    let skh = [0u8; 32]
+
+    let pk44 = [0u8; 1312]
+    let sk44 = [0u8; 2560]
+    let _ = signet.encoding.hex_decode(b"0b12fa1c4d28bc2ee27d7973ae400991b26c7d97497b4f4eef66d2d945bdd22b", mut seed)?
+    let _ = signet.encoding.hex_decode(b"4452b9fcddbaabd86e515527daab8fc61f328c61320c45f3d1d0f795c66b9ba9", mut pkh)?
+    let _ = signet.encoding.hex_decode(b"1322fccdcbfcf7492fdff6825d582de438baafd2baee1db16b2657f42d82bc48", mut skh)?
+    signet.pqc.ml_dsa_44_keygen(seed, mut pk44, mut sk44)
+    assert signet.hash.sha3_256(pk44).eq(pkh)
+    assert signet.hash.sha3_256(sk44).eq(skh)
+
+    let pk65 = [0u8; 1952]
+    let sk65 = [0u8; 4032]
+    let _ = signet.encoding.hex_decode(b"89fa68c4fb91ef4b99881feec9c101b9b58387d20ac49067fcd0948ee63abdf7", mut seed)?
+    let _ = signet.encoding.hex_decode(b"d353e49a2d72452586aa17f6fb6d1679ba77baf1d8dd7664f619725674f97bb2", mut pkh)?
+    let _ = signet.encoding.hex_decode(b"01b0c5a73f46a76a7e0a606647804ed74d7a89c2f75b50c328a5b45a5c5136a1", mut skh)?
+    signet.pqc.ml_dsa_65_keygen(seed, mut pk65, mut sk65)
+    assert signet.hash.sha3_256(pk65).eq(pkh)
+    assert signet.hash.sha3_256(sk65).eq(skh)
+
+    let pk87 = [0u8; 2592]
+    let sk87 = [0u8; 4896]
+    let _ = signet.encoding.hex_decode(b"8998d24ac3c5bc14f7a882db264ad148bda19ca0245b5ff3619c23886eaae8e8", mut seed)?
+    let _ = signet.encoding.hex_decode(b"f85fd04b0e65c0c21f8e4806e9c95580f28f9f4b8cf97b6a2ed8481dc391226f", mut pkh)?
+    let _ = signet.encoding.hex_decode(b"68d0d3619c8c91a8aac848cab071bcb102883da23a0af1900a9318646030ed25", mut skh)?
+    signet.pqc.ml_dsa_87_keygen(seed, mut pk87, mut sk87)
+    assert signet.hash.sha3_256(pk87).eq(pkh)
+    assert signet.hash.sha3_256(sk87).eq(skh)
+}
+
+// A signature must cover the message and context with both randomness modes.
+test "ML-DSA-44 signs the empty message and rejects tampering" {
+    let pk = [0u8; 1312]
+    let sk = [0u8; 2560]
+    let sig = [0u8; 2420]
+    let hedged = [0u8; 2420]
+    signet.pqc.ml_dsa_44_keygen([1u8; 32], mut pk, mut sk)
+    signet.pqc.ml_dsa_44_sign_deterministic(sk, b"", b"application", mut sig)?
+    signet.pqc.ml_dsa_44_verify(pk, b"", b"application", sig)?
+    signet.pqc.ml_dsa_44_sign(sk, b"", b"application", [2u8; 32], mut hedged)?
+    signet.pqc.ml_dsa_44_verify(pk, b"", b"application", hedged)?
+    assert !sig.eq(hedged)
+
+    assert (try signet.pqc.ml_dsa_44_verify(pk, b"x", b"application", sig)) is .Err(.AuthFailed)
+    assert (try signet.pqc.ml_dsa_44_verify(pk, b"", b"Application", sig)) is .Err(.AuthFailed)
+    sig[0] ^= 1u8
+    assert (try signet.pqc.ml_dsa_44_verify(pk, b"", b"application", sig)) is .Err(.AuthFailed)
+    let oversized = [0u8; 256]
+    assert (try signet.pqc.ml_dsa_44_sign_deterministic(sk, b"", oversized, mut sig)) is .Err(.InvalidLength)
+    assert (try signet.pqc.ml_dsa_44_verify(pk, b"", oversized, sig)) is .Err(.InvalidLength)
+}
+
+test "ML-DSA-65 signs a message that spans multiple SHAKE blocks" {
+    let pk = [0u8; 1952]
+    let sk = [0u8; 4032]
+    let sig = [0u8; 3309]
+    let hedged = [0u8; 3309]
+    let msg = [23u8; 273]
+    signet.pqc.ml_dsa_65_keygen([3u8; 32], mut pk, mut sk)
+    signet.pqc.ml_dsa_65_sign_deterministic(sk, msg, b"multi", mut sig)?
+    signet.pqc.ml_dsa_65_verify(pk, msg, b"multi", sig)?
+    signet.pqc.ml_dsa_65_sign(sk, msg, b"multi", [4u8; 32], mut hedged)?
+    signet.pqc.ml_dsa_65_verify(pk, msg, b"multi", hedged)?
+    assert !sig.eq(hedged)
+    let oversized = [0u8; 256]
+    assert (try signet.pqc.ml_dsa_65_sign_deterministic(sk, msg, oversized, mut sig)) is .Err(.InvalidLength)
+    assert (try signet.pqc.ml_dsa_65_verify(pk, msg, oversized, sig)) is .Err(.InvalidLength)
+}
+
+test "ML-DSA-87 accepts context lengths up to 255 bytes" {
+    let pk = [0u8; 2592]
+    let sk = [0u8; 4896]
+    let sig = [0u8; 4627]
+    let hedged = [0u8; 4627]
+    let ctx = [42u8; 256]
+    let msg = [25u8; 273]
+    signet.pqc.ml_dsa_87_keygen([5u8; 32], mut pk, mut sk)
+    signet.pqc.ml_dsa_87_sign_deterministic(sk, msg, ctx[0..255u64], mut sig)?
+    signet.pqc.ml_dsa_87_verify(pk, msg, ctx[0..255u64], sig)?
+    signet.pqc.ml_dsa_87_sign(sk, msg, ctx[0..255u64], [6u8; 32], mut hedged)?
+    signet.pqc.ml_dsa_87_verify(pk, msg, ctx[0..255u64], hedged)?
+    assert !sig.eq(hedged)
+    assert (try signet.pqc.ml_dsa_87_sign_deterministic(sk, msg, ctx, mut sig)) is .Err(.InvalidLength)
+    assert (try signet.pqc.ml_dsa_87_verify(pk, msg, ctx, sig)) is .Err(.InvalidLength)
+}
+
+// A permissive hint decoder would accept the same set of indices in reverse order.
+test "ML-DSA-44 rejects noncanonical hints and an out-of-range response" {
+    let pk = [0u8; 1312]
+    let sk = [0u8; 2560]
+    let sig = [0u8; 2420]
+    signet.pqc.ml_dsa_44_keygen([7u8; 32], mut pk, mut sk)
+    signet.pqc.ml_dsa_44_sign_deterministic(sk, b"canonical", b"", mut sig)?
+    signet.pqc.ml_dsa_44_verify(pk, b"canonical", b"", sig)?
+
+    let hint = 2336u64
+    let counts = hint + 80u64
+    let at = 0u64
+    let pair = false
+    for i in 0..4u64 {
+        let end = sig[counts + i].to_u64()
+        if end >= at + 2u64 {
+            pair = true
+            break
+        }
+        at = end
+    }
+    assert pair
+    let first = sig[hint + at]
+    let second = sig[hint + at + 1u64]
+    sig[hint + at] = second
+    sig[hint + at + 1u64] = first
+    assert (try signet.pqc.ml_dsa_44_verify(pk, b"canonical", b"", sig)) is .Err(.AuthFailed)
+    sig[hint + at] = first
+    sig[hint + at + 1u64] = second
+    let weight = sig[counts + 3u64].to_u64()
+    assert weight < 80u64
+    sig[hint + weight] = 1u8
+    assert (try signet.pqc.ml_dsa_44_verify(pk, b"canonical", b"", sig)) is .Err(.AuthFailed)
+    sig[hint + weight] = 0u8
+    let end = sig[counts + 3u64]
+    sig[counts + 3u64] = 81u8
+    assert (try signet.pqc.ml_dsa_44_verify(pk, b"canonical", b"", sig)) is .Err(.AuthFailed)
+    sig[counts + 3u64] = end
+
+    // First 18-bit z encoding: gamma1 - (gamma1 - beta) = 78.
+    sig[32] = 78u8
+    sig[33] = 0u8
+    sig[34] &= 0xfcu8
+    assert (try signet.pqc.ml_dsa_44_verify(pk, b"canonical", b"", sig)) is .Err(.AuthFailed)
+}
+
+test "ML-DSA-44 raw-message and mu entry points agree with pure ML-DSA" {
+    let pk = [0u8; 1312]
+    let sk = [0u8; 2560]
+    let sig = [0u8; 2420]
+    let from_mu = [0u8; 2420]
+    let m_prime = b"\x00\x03ctxmessage"
+    let rnd = [9u8; 32]
+    signet.pqc.ml_dsa_44_keygen([8u8; 32], mut pk, mut sk)
+    signet.pqc.ml_dsa_44_sign_internal(sk, m_prime, rnd, mut sig)?
+    signet.pqc.ml_dsa_44_verify(pk, b"message", b"ctx", sig)?
+    signet.pqc.ml_dsa_44_verify_internal(pk, m_prime, sig)?
+
+    let tr = [0u8; 64]
+    let mu = [0u8; 64]
+    signet.xof.shake256(pk, mut tr)
+    let h = signet.xof.Shake256.new()
+    h.update(tr)
+    h.update(m_prime)
+    h.squeeze(mut mu)
+    signet.pqc.ml_dsa_44_sign_mu_internal(sk, mu, rnd, mut from_mu)?
+    assert sig.eq(from_mu)
+    signet.pqc.ml_dsa_44_verify_mu_internal(pk, mu, from_mu)?
+}

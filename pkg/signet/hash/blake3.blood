@@ -1,0 +1,631 @@
+namespace signet.hash
+
+priv const blake3_iv: [u32; 8] = [0x6a09e667u32, 0xbb67ae85u32, 0x3c6ef372u32, 0xa54ff53au32, 0x510e527fu32, 0x9b05688cu32, 0x1f83d9abu32, 0x5be0cd19u32]
+
+priv const blake3_start: u32 = 1
+priv const blake3_end: u32 = 2
+priv const blake3_parent_flag: u32 = 4
+priv const blake3_root: u32 = 8
+
+priv struct Blake3Node {
+    cv: [u32; 8]
+    words: [u32; 16]
+    counter: u64
+    size: u32
+    flags: u32
+}
+
+pub struct Blake3 {
+    priv key: [u32; 8]
+    priv flags: u32
+    priv cv: [u32; 8]
+    priv counter: u64
+    priv blocks: u64
+    priv buf: [u8; 64]
+    priv used: u64
+    priv stack: [[u32; 8]; 64]
+    priv depth: u64
+}
+
+@inline(always)
+priv fn blake3_rot8x4(x: simd<u32, 4>) -> simd<u32, 4> {
+    let raw = [0u8; 16]
+    std.simd.u32x4.store(x, mut raw, 0)
+    let v = std.simd.u8x16.load(raw, 0)
+    let mask = std.simd.u8x16.from_array([1, 2, 3, 0, 5, 6, 7, 4, 9, 10, 11, 8, 13, 14, 15, 12])
+    std.simd.u8x16.store(std.simd.u8x16.swizzle(v, mask), mut raw, 0)
+    std.simd.u32x4.load(raw, 0)
+}
+
+@inline(always)
+priv fn blake3_rot16x4(x: simd<u32, 4>) -> simd<u32, 4> {
+    let raw = [0u8; 16]
+    std.simd.u32x4.store(x, mut raw, 0)
+    let v = std.simd.u8x16.load(raw, 0)
+    let mask = std.simd.u8x16.from_array([2, 3, 0, 1, 6, 7, 4, 5, 10, 11, 8, 9, 14, 15, 12, 13])
+    std.simd.u8x16.store(std.simd.u8x16.swizzle(v, mask), mut raw, 0)
+    std.simd.u32x4.load(raw, 0)
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn blake3_g(mut a: simd<u32, 4>, mut b: simd<u32, 4>, mut c: simd<u32, 4>, mut d: simd<u32, 4>, x: simd<u32, 4>, y: simd<u32, 4>) {
+    a = a + b + x
+    d = blake3_rot16x4(d ^ a)
+    c = c + d
+    b = std.simd.u32x4.rotate_right(b ^ c, 12u32)
+    a = a + b + y
+    d = blake3_rot8x4(d ^ a)
+    c = c + d
+    b = std.simd.u32x4.rotate_right(b ^ c, 7u32)
+}
+
+@inline(always)
+priv fn blake3_shift1(x: simd<u32, 4>) -> simd<u32, 4> {
+    let t = std.simd.u32x4.to_array(x)
+    std.simd.u32x4.from_array([t[1], t[2], t[3], t[0]])
+}
+
+@inline(always)
+priv fn blake3_shift2(x: simd<u32, 4>) -> simd<u32, 4> {
+    let t = std.simd.u32x4.to_array(x)
+    std.simd.u32x4.from_array([t[2], t[3], t[0], t[1]])
+}
+
+@inline(always)
+priv fn blake3_shift3(x: simd<u32, 4>) -> simd<u32, 4> {
+    let t = std.simd.u32x4.to_array(x)
+    std.simd.u32x4.from_array([t[3], t[0], t[1], t[2]])
+}
+
+@inline(always)
+priv fn blake3_round(mut a: simd<u32, 4>, mut b: simd<u32, 4>, mut c: simd<u32, 4>, mut d: simd<u32, 4>, x0: simd<u32, 4>, y0: simd<u32, 4>, x1: simd<u32, 4>, y1: simd<u32, 4>) {
+    blake3_g(mut a, mut b, mut c, mut d, x0, y0)
+    b = blake3_shift1(b)
+    c = blake3_shift2(c)
+    d = blake3_shift3(d)
+    blake3_g(mut a, mut b, mut c, mut d, x1, y1)
+    b = blake3_shift3(b)
+    c = blake3_shift2(c)
+    d = blake3_shift1(d)
+}
+
+@overflow(wrap)
+priv fn blake3_compress(n: Blake3Node, counter: u64, flags: u32) -> [u32; 16] {
+    let a = std.simd.u32x4.load_slice(n.cv, 0)
+    let b = std.simd.u32x4.load_slice(n.cv, 4)
+    let c = std.simd.u32x4.load_slice(blake3_iv, 0)
+    let d = std.simd.u32x4.from_array([counter.to_u32(), (counter >> 32).to_u32(), n.size, flags])
+    let m = n.words
+    blake3_round(mut a, mut b, mut c, mut d,
+        std.simd.u32x4.from_array([m[0], m[2], m[4], m[6]]),
+        std.simd.u32x4.from_array([m[1], m[3], m[5], m[7]]),
+        std.simd.u32x4.from_array([m[8], m[10], m[12], m[14]]),
+        std.simd.u32x4.from_array([m[9], m[11], m[13], m[15]]))
+    blake3_round(mut a, mut b, mut c, mut d,
+        std.simd.u32x4.from_array([m[2], m[3], m[7], m[4]]),
+        std.simd.u32x4.from_array([m[6], m[10], m[0], m[13]]),
+        std.simd.u32x4.from_array([m[1], m[12], m[9], m[15]]),
+        std.simd.u32x4.from_array([m[11], m[5], m[14], m[8]]))
+    blake3_round(mut a, mut b, mut c, mut d,
+        std.simd.u32x4.from_array([m[3], m[10], m[13], m[7]]),
+        std.simd.u32x4.from_array([m[4], m[12], m[2], m[14]]),
+        std.simd.u32x4.from_array([m[6], m[9], m[11], m[8]]),
+        std.simd.u32x4.from_array([m[5], m[0], m[15], m[1]]))
+    blake3_round(mut a, mut b, mut c, mut d,
+        std.simd.u32x4.from_array([m[10], m[12], m[14], m[13]]),
+        std.simd.u32x4.from_array([m[7], m[9], m[3], m[15]]),
+        std.simd.u32x4.from_array([m[4], m[11], m[5], m[1]]),
+        std.simd.u32x4.from_array([m[0], m[2], m[8], m[6]]))
+    blake3_round(mut a, mut b, mut c, mut d,
+        std.simd.u32x4.from_array([m[12], m[9], m[15], m[14]]),
+        std.simd.u32x4.from_array([m[13], m[11], m[10], m[8]]),
+        std.simd.u32x4.from_array([m[7], m[5], m[0], m[6]]),
+        std.simd.u32x4.from_array([m[2], m[3], m[1], m[4]]))
+    blake3_round(mut a, mut b, mut c, mut d,
+        std.simd.u32x4.from_array([m[9], m[11], m[8], m[15]]),
+        std.simd.u32x4.from_array([m[14], m[5], m[12], m[1]]),
+        std.simd.u32x4.from_array([m[13], m[0], m[2], m[4]]),
+        std.simd.u32x4.from_array([m[3], m[10], m[6], m[7]]))
+    blake3_round(mut a, mut b, mut c, mut d,
+        std.simd.u32x4.from_array([m[11], m[5], m[1], m[8]]),
+        std.simd.u32x4.from_array([m[15], m[0], m[9], m[6]]),
+        std.simd.u32x4.from_array([m[14], m[2], m[3], m[7]]),
+        std.simd.u32x4.from_array([m[10], m[12], m[4], m[13]]))
+    let out = [0u32; 16]
+    std.simd.u32x4.store_slice(a ^ c, mut out, 0)
+    std.simd.u32x4.store_slice(b ^ d, mut out, 4)
+    std.simd.u32x4.store_slice(c ^ std.simd.u32x4.load_slice(n.cv, 0), mut out, 8)
+    std.simd.u32x4.store_slice(d ^ std.simd.u32x4.load_slice(n.cv, 4), mut out, 12)
+    out
+}
+
+priv fn blake3_words(data: [u8], at: u64) -> [u32; 16] {
+    let w = [0u32; 16]
+    for i in 0..16 { w[i] = std.bytes.load_u32_le(data, at + i * 4) }
+    w
+}
+
+priv fn blake3_cv(n: Blake3Node) -> [u32; 8] {
+    let words = blake3_compress(n, n.counter, n.flags)
+    let cv = [0u32; 8]
+    for i in 0..8 { cv[i] = words[i] }
+    cv
+}
+
+priv fn blake3_parent(key: [u32; 8], flags: u32, left: [u32; 8], right: [u32; 8]) -> Blake3Node {
+    let w = [0u32; 16]
+    for i in 0..8 {
+        w[i] = left[i]
+        w[8 + i] = right[i]
+    }
+    Blake3Node { cv: key, words: w, counter: 0, size: 64, flags: flags | blake3_parent_flag }
+}
+
+priv fn blake3_chunk_node(h: Blake3) -> Blake3Node {
+    let buf = h.buf
+    for i in h.used..64 { buf[i] = 0 }
+    let start = if h.blocks == 0 { blake3_start } else { 0u32 }
+    Blake3Node { cv: h.cv, words: blake3_words(buf, 0), counter: h.counter, size: h.used.to_u32(), flags: h.flags | start | blake3_end }
+}
+
+@overflow(wrap)
+priv fn blake3_push(mut h: Blake3, leaf: [u32; 8]) {
+    let cv = leaf
+    let count = h.counter + 1u64
+    h.counter = count
+    while (count & 1u64) == 0 && h.depth != 0 {
+        h.depth -= 1
+        cv = blake3_cv(blake3_parent(h.key, h.flags, h.stack[h.depth], cv))
+        count >>= 1
+    }
+    h.stack[h.depth] = cv
+    h.depth += 1
+}
+
+priv fn blake3_init(key: [u32; 8], flags: u32) -> Blake3 {
+    Blake3 { key: key, flags: flags, cv: key, counter: 0, blocks: 0, buf: [0u8; 64], used: 0, stack: [[0u32; 8]; 64], depth: 0 }
+}
+
+pub fn Blake3.new() -> Blake3 { blake3_init(blake3_iv, 0) }
+
+priv fn blake3_key_words(key: [u8; 32]) -> [u32; 8] {
+    let cv = [0u32; 8]
+    for i in 0..8 { cv[i] = std.bytes.load_u32_le(key, i * 4) }
+    cv
+}
+
+pub fn Blake3.new_keyed(key: [u8; 32]) -> Blake3 { blake3_init(blake3_key_words(key), 16) }
+
+pub fn Blake3.new_derive_key(context: [u8]) -> Blake3 {
+    let h = blake3_init(blake3_iv, 32)
+    h.update(context)
+    blake3_init(blake3_key_words(h.finalize()), 64)
+}
+
+@overflow(wrap)
+priv fn blake3_batch4(mut h: Blake3, data: [u8], at: u64, keep_last: bool) {
+    let zero = std.simd.u32x4.splat(0u32)
+    let cv = [zero; 8]
+    for i in 0..8 { cv[i] = std.simd.u32x4.splat(h.key[i]) }
+    let lo = [0u32; 4]
+    let hi = [0u32; 4]
+    for j in 0..4 {
+        let counter = h.counter + j
+        lo[j] = counter.to_u32()
+        hi[j] = (counter >> 32).to_u32()
+    }
+    for block in 0..16 {
+        let base = at + block * 64
+        let row0_0 = std.simd.u32x4.to_array(std.simd.u32x4.load(data, base))
+        let row0_1 = std.simd.u32x4.to_array(std.simd.u32x4.load(data, base + 1024))
+        let row0_2 = std.simd.u32x4.to_array(std.simd.u32x4.load(data, base + 2048))
+        let row0_3 = std.simd.u32x4.to_array(std.simd.u32x4.load(data, base + 3072))
+        let m0 = std.simd.u32x4.from_array([row0_0[0], row0_1[0], row0_2[0], row0_3[0]])
+        let m1 = std.simd.u32x4.from_array([row0_0[1], row0_1[1], row0_2[1], row0_3[1]])
+        let m2 = std.simd.u32x4.from_array([row0_0[2], row0_1[2], row0_2[2], row0_3[2]])
+        let m3 = std.simd.u32x4.from_array([row0_0[3], row0_1[3], row0_2[3], row0_3[3]])
+        let row1_0 = std.simd.u32x4.to_array(std.simd.u32x4.load(data, base + 16))
+        let row1_1 = std.simd.u32x4.to_array(std.simd.u32x4.load(data, base + 1040))
+        let row1_2 = std.simd.u32x4.to_array(std.simd.u32x4.load(data, base + 2064))
+        let row1_3 = std.simd.u32x4.to_array(std.simd.u32x4.load(data, base + 3088))
+        let m4 = std.simd.u32x4.from_array([row1_0[0], row1_1[0], row1_2[0], row1_3[0]])
+        let m5 = std.simd.u32x4.from_array([row1_0[1], row1_1[1], row1_2[1], row1_3[1]])
+        let m6 = std.simd.u32x4.from_array([row1_0[2], row1_1[2], row1_2[2], row1_3[2]])
+        let m7 = std.simd.u32x4.from_array([row1_0[3], row1_1[3], row1_2[3], row1_3[3]])
+        let row2_0 = std.simd.u32x4.to_array(std.simd.u32x4.load(data, base + 32))
+        let row2_1 = std.simd.u32x4.to_array(std.simd.u32x4.load(data, base + 1056))
+        let row2_2 = std.simd.u32x4.to_array(std.simd.u32x4.load(data, base + 2080))
+        let row2_3 = std.simd.u32x4.to_array(std.simd.u32x4.load(data, base + 3104))
+        let m8 = std.simd.u32x4.from_array([row2_0[0], row2_1[0], row2_2[0], row2_3[0]])
+        let m9 = std.simd.u32x4.from_array([row2_0[1], row2_1[1], row2_2[1], row2_3[1]])
+        let m10 = std.simd.u32x4.from_array([row2_0[2], row2_1[2], row2_2[2], row2_3[2]])
+        let m11 = std.simd.u32x4.from_array([row2_0[3], row2_1[3], row2_2[3], row2_3[3]])
+        let row3_0 = std.simd.u32x4.to_array(std.simd.u32x4.load(data, base + 48))
+        let row3_1 = std.simd.u32x4.to_array(std.simd.u32x4.load(data, base + 1072))
+        let row3_2 = std.simd.u32x4.to_array(std.simd.u32x4.load(data, base + 2096))
+        let row3_3 = std.simd.u32x4.to_array(std.simd.u32x4.load(data, base + 3120))
+        let m12 = std.simd.u32x4.from_array([row3_0[0], row3_1[0], row3_2[0], row3_3[0]])
+        let m13 = std.simd.u32x4.from_array([row3_0[1], row3_1[1], row3_2[1], row3_3[1]])
+        let m14 = std.simd.u32x4.from_array([row3_0[2], row3_1[2], row3_2[2], row3_3[2]])
+        let m15 = std.simd.u32x4.from_array([row3_0[3], row3_1[3], row3_2[3], row3_3[3]])
+        let flags = h.flags | (if block == 0 { blake3_start } else { 0u32 }) | (if block == 15 { blake3_end } else { 0u32 })
+        if keep_last && block == 15 {
+            for i in 0..8 { h.cv[i] = std.simd.u32x4.lane(cv[i], 3) }
+            h.blocks = 15
+            h.used = 64
+            for i in 0..64 { h.buf[i] = data[at + 4032 + i] }
+        }
+        let v0 = cv[0]
+        let v1 = cv[1]
+        let v2 = cv[2]
+        let v3 = cv[3]
+        let v4 = cv[4]
+        let v5 = cv[5]
+        let v6 = cv[6]
+        let v7 = cv[7]
+        let v8 = std.simd.u32x4.splat(blake3_iv[0])
+        let v9 = std.simd.u32x4.splat(blake3_iv[1])
+        let v10 = std.simd.u32x4.splat(blake3_iv[2])
+        let v11 = std.simd.u32x4.splat(blake3_iv[3])
+        let v12 = std.simd.u32x4.from_array(lo)
+        let v13 = std.simd.u32x4.from_array(hi)
+        let v14 = std.simd.u32x4.splat(64u32)
+        let v15 = std.simd.u32x4.splat(flags)
+        blake3_g(mut v0, mut v4, mut v8, mut v12, m0, m1)
+        blake3_g(mut v1, mut v5, mut v9, mut v13, m2, m3)
+        blake3_g(mut v2, mut v6, mut v10, mut v14, m4, m5)
+        blake3_g(mut v3, mut v7, mut v11, mut v15, m6, m7)
+        blake3_g(mut v0, mut v5, mut v10, mut v15, m8, m9)
+        blake3_g(mut v1, mut v6, mut v11, mut v12, m10, m11)
+        blake3_g(mut v2, mut v7, mut v8, mut v13, m12, m13)
+        blake3_g(mut v3, mut v4, mut v9, mut v14, m14, m15)
+        blake3_g(mut v0, mut v4, mut v8, mut v12, m2, m6)
+        blake3_g(mut v1, mut v5, mut v9, mut v13, m3, m10)
+        blake3_g(mut v2, mut v6, mut v10, mut v14, m7, m0)
+        blake3_g(mut v3, mut v7, mut v11, mut v15, m4, m13)
+        blake3_g(mut v0, mut v5, mut v10, mut v15, m1, m11)
+        blake3_g(mut v1, mut v6, mut v11, mut v12, m12, m5)
+        blake3_g(mut v2, mut v7, mut v8, mut v13, m9, m14)
+        blake3_g(mut v3, mut v4, mut v9, mut v14, m15, m8)
+        blake3_g(mut v0, mut v4, mut v8, mut v12, m3, m4)
+        blake3_g(mut v1, mut v5, mut v9, mut v13, m10, m12)
+        blake3_g(mut v2, mut v6, mut v10, mut v14, m13, m2)
+        blake3_g(mut v3, mut v7, mut v11, mut v15, m7, m14)
+        blake3_g(mut v0, mut v5, mut v10, mut v15, m6, m5)
+        blake3_g(mut v1, mut v6, mut v11, mut v12, m9, m0)
+        blake3_g(mut v2, mut v7, mut v8, mut v13, m11, m15)
+        blake3_g(mut v3, mut v4, mut v9, mut v14, m8, m1)
+        blake3_g(mut v0, mut v4, mut v8, mut v12, m10, m7)
+        blake3_g(mut v1, mut v5, mut v9, mut v13, m12, m9)
+        blake3_g(mut v2, mut v6, mut v10, mut v14, m14, m3)
+        blake3_g(mut v3, mut v7, mut v11, mut v15, m13, m15)
+        blake3_g(mut v0, mut v5, mut v10, mut v15, m4, m0)
+        blake3_g(mut v1, mut v6, mut v11, mut v12, m11, m2)
+        blake3_g(mut v2, mut v7, mut v8, mut v13, m5, m8)
+        blake3_g(mut v3, mut v4, mut v9, mut v14, m1, m6)
+        blake3_g(mut v0, mut v4, mut v8, mut v12, m12, m13)
+        blake3_g(mut v1, mut v5, mut v9, mut v13, m9, m11)
+        blake3_g(mut v2, mut v6, mut v10, mut v14, m15, m10)
+        blake3_g(mut v3, mut v7, mut v11, mut v15, m14, m8)
+        blake3_g(mut v0, mut v5, mut v10, mut v15, m7, m2)
+        blake3_g(mut v1, mut v6, mut v11, mut v12, m5, m3)
+        blake3_g(mut v2, mut v7, mut v8, mut v13, m0, m1)
+        blake3_g(mut v3, mut v4, mut v9, mut v14, m6, m4)
+        blake3_g(mut v0, mut v4, mut v8, mut v12, m9, m14)
+        blake3_g(mut v1, mut v5, mut v9, mut v13, m11, m5)
+        blake3_g(mut v2, mut v6, mut v10, mut v14, m8, m12)
+        blake3_g(mut v3, mut v7, mut v11, mut v15, m15, m1)
+        blake3_g(mut v0, mut v5, mut v10, mut v15, m13, m3)
+        blake3_g(mut v1, mut v6, mut v11, mut v12, m0, m10)
+        blake3_g(mut v2, mut v7, mut v8, mut v13, m2, m6)
+        blake3_g(mut v3, mut v4, mut v9, mut v14, m4, m7)
+        blake3_g(mut v0, mut v4, mut v8, mut v12, m11, m15)
+        blake3_g(mut v1, mut v5, mut v9, mut v13, m5, m0)
+        blake3_g(mut v2, mut v6, mut v10, mut v14, m1, m9)
+        blake3_g(mut v3, mut v7, mut v11, mut v15, m8, m6)
+        blake3_g(mut v0, mut v5, mut v10, mut v15, m14, m10)
+        blake3_g(mut v1, mut v6, mut v11, mut v12, m2, m12)
+        blake3_g(mut v2, mut v7, mut v8, mut v13, m3, m4)
+        blake3_g(mut v3, mut v4, mut v9, mut v14, m7, m13)
+        cv[0] = v0 ^ v8
+        cv[1] = v1 ^ v9
+        cv[2] = v2 ^ v10
+        cv[3] = v3 ^ v11
+        cv[4] = v4 ^ v12
+        cv[5] = v5 ^ v13
+        cv[6] = v6 ^ v14
+        cv[7] = v7 ^ v15
+    }
+    let count = if keep_last { 3u64 } else { 4u64 }
+    for j in 0..count {
+        let leaf = [0u32; 8]
+        for i in 0..8 { leaf[i] = std.simd.u32x4.lane(cv[i], j) }
+        blake3_push(mut h, leaf)
+    }
+}
+@inline(always)
+priv fn blake3_rot8x8(x: simd<u32, 8>) -> simd<u32, 8> {
+    let raw = [0u8; 32]
+    std.simd.u32x8.store(x, mut raw, 0)
+    let v = std.simd.u8x32.load(raw, 0)
+    let mask = std.simd.u8x32.from_array([1, 2, 3, 0, 5, 6, 7, 4, 9, 10, 11, 8, 13, 14, 15, 12, 1, 2, 3, 0, 5, 6, 7, 4, 9, 10, 11, 8, 13, 14, 15, 12])
+    std.simd.u8x32.store(std.simd.u8x32.swizzle(v, mask), mut raw, 0)
+    std.simd.u32x8.load(raw, 0)
+}
+
+@inline(always)
+priv fn blake3_rot16x8(x: simd<u32, 8>) -> simd<u32, 8> {
+    let raw = [0u8; 32]
+    std.simd.u32x8.store(x, mut raw, 0)
+    let v = std.simd.u8x32.load(raw, 0)
+    let mask = std.simd.u8x32.from_array([2, 3, 0, 1, 6, 7, 4, 5, 10, 11, 8, 9, 14, 15, 12, 13, 2, 3, 0, 1, 6, 7, 4, 5, 10, 11, 8, 9, 14, 15, 12, 13])
+    std.simd.u8x32.store(std.simd.u8x32.swizzle(v, mask), mut raw, 0)
+    std.simd.u32x8.load(raw, 0)
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn blake3_g8(mut a: simd<u32, 8>, mut b: simd<u32, 8>, mut c: simd<u32, 8>, mut d: simd<u32, 8>, x: simd<u32, 8>, y: simd<u32, 8>) {
+    a = a + b + x
+    d = blake3_rot16x8(d ^ a)
+    c = c + d
+    b = std.simd.u32x8.rotate_right(b ^ c, 12u32)
+    a = a + b + y
+    d = blake3_rot8x8(d ^ a)
+    c = c + d
+    b = std.simd.u32x8.rotate_right(b ^ c, 7u32)
+}
+
+@overflow(wrap)
+priv fn blake3_batch8(mut h: Blake3, data: [u8], at: u64, keep_last: bool) {
+    let zero = std.simd.u32x8.splat(0u32)
+    let cv = [zero; 8]
+    for i in 0..8 { cv[i] = std.simd.u32x8.splat(h.key[i]) }
+    let lo = [0u32; 8]
+    let hi = [0u32; 8]
+    for j in 0..8 {
+        let counter = h.counter + j
+        lo[j] = counter.to_u32()
+        hi[j] = (counter >> 32).to_u32()
+    }
+    for block in 0..16 {
+        let base = at + block * 64
+        let row0_0 = std.simd.u32x8.to_array(std.simd.u32x8.load(data, base))
+        let row0_1 = std.simd.u32x8.to_array(std.simd.u32x8.load(data, base + 1024))
+        let row0_2 = std.simd.u32x8.to_array(std.simd.u32x8.load(data, base + 2048))
+        let row0_3 = std.simd.u32x8.to_array(std.simd.u32x8.load(data, base + 3072))
+        let row0_4 = std.simd.u32x8.to_array(std.simd.u32x8.load(data, base + 4096))
+        let row0_5 = std.simd.u32x8.to_array(std.simd.u32x8.load(data, base + 5120))
+        let row0_6 = std.simd.u32x8.to_array(std.simd.u32x8.load(data, base + 6144))
+        let row0_7 = std.simd.u32x8.to_array(std.simd.u32x8.load(data, base + 7168))
+        let m0 = std.simd.u32x8.from_array([row0_0[0], row0_1[0], row0_2[0], row0_3[0], row0_4[0], row0_5[0], row0_6[0], row0_7[0]])
+        let m1 = std.simd.u32x8.from_array([row0_0[1], row0_1[1], row0_2[1], row0_3[1], row0_4[1], row0_5[1], row0_6[1], row0_7[1]])
+        let m2 = std.simd.u32x8.from_array([row0_0[2], row0_1[2], row0_2[2], row0_3[2], row0_4[2], row0_5[2], row0_6[2], row0_7[2]])
+        let m3 = std.simd.u32x8.from_array([row0_0[3], row0_1[3], row0_2[3], row0_3[3], row0_4[3], row0_5[3], row0_6[3], row0_7[3]])
+        let m4 = std.simd.u32x8.from_array([row0_0[4], row0_1[4], row0_2[4], row0_3[4], row0_4[4], row0_5[4], row0_6[4], row0_7[4]])
+        let m5 = std.simd.u32x8.from_array([row0_0[5], row0_1[5], row0_2[5], row0_3[5], row0_4[5], row0_5[5], row0_6[5], row0_7[5]])
+        let m6 = std.simd.u32x8.from_array([row0_0[6], row0_1[6], row0_2[6], row0_3[6], row0_4[6], row0_5[6], row0_6[6], row0_7[6]])
+        let m7 = std.simd.u32x8.from_array([row0_0[7], row0_1[7], row0_2[7], row0_3[7], row0_4[7], row0_5[7], row0_6[7], row0_7[7]])
+        let row1_0 = std.simd.u32x8.to_array(std.simd.u32x8.load(data, base + 32))
+        let row1_1 = std.simd.u32x8.to_array(std.simd.u32x8.load(data, base + 1056))
+        let row1_2 = std.simd.u32x8.to_array(std.simd.u32x8.load(data, base + 2080))
+        let row1_3 = std.simd.u32x8.to_array(std.simd.u32x8.load(data, base + 3104))
+        let row1_4 = std.simd.u32x8.to_array(std.simd.u32x8.load(data, base + 4128))
+        let row1_5 = std.simd.u32x8.to_array(std.simd.u32x8.load(data, base + 5152))
+        let row1_6 = std.simd.u32x8.to_array(std.simd.u32x8.load(data, base + 6176))
+        let row1_7 = std.simd.u32x8.to_array(std.simd.u32x8.load(data, base + 7200))
+        let m8 = std.simd.u32x8.from_array([row1_0[0], row1_1[0], row1_2[0], row1_3[0], row1_4[0], row1_5[0], row1_6[0], row1_7[0]])
+        let m9 = std.simd.u32x8.from_array([row1_0[1], row1_1[1], row1_2[1], row1_3[1], row1_4[1], row1_5[1], row1_6[1], row1_7[1]])
+        let m10 = std.simd.u32x8.from_array([row1_0[2], row1_1[2], row1_2[2], row1_3[2], row1_4[2], row1_5[2], row1_6[2], row1_7[2]])
+        let m11 = std.simd.u32x8.from_array([row1_0[3], row1_1[3], row1_2[3], row1_3[3], row1_4[3], row1_5[3], row1_6[3], row1_7[3]])
+        let m12 = std.simd.u32x8.from_array([row1_0[4], row1_1[4], row1_2[4], row1_3[4], row1_4[4], row1_5[4], row1_6[4], row1_7[4]])
+        let m13 = std.simd.u32x8.from_array([row1_0[5], row1_1[5], row1_2[5], row1_3[5], row1_4[5], row1_5[5], row1_6[5], row1_7[5]])
+        let m14 = std.simd.u32x8.from_array([row1_0[6], row1_1[6], row1_2[6], row1_3[6], row1_4[6], row1_5[6], row1_6[6], row1_7[6]])
+        let m15 = std.simd.u32x8.from_array([row1_0[7], row1_1[7], row1_2[7], row1_3[7], row1_4[7], row1_5[7], row1_6[7], row1_7[7]])
+        let flags = h.flags | (if block == 0 { blake3_start } else { 0u32 }) | (if block == 15 { blake3_end } else { 0u32 })
+        if keep_last && block == 15 {
+            for i in 0..8 { h.cv[i] = std.simd.u32x8.lane(cv[i], 7) }
+            h.blocks = 15
+            h.used = 64
+            for i in 0..64 { h.buf[i] = data[at + 8128 + i] }
+        }
+        let v0 = cv[0]
+        let v1 = cv[1]
+        let v2 = cv[2]
+        let v3 = cv[3]
+        let v4 = cv[4]
+        let v5 = cv[5]
+        let v6 = cv[6]
+        let v7 = cv[7]
+        let v8 = std.simd.u32x8.splat(blake3_iv[0])
+        let v9 = std.simd.u32x8.splat(blake3_iv[1])
+        let v10 = std.simd.u32x8.splat(blake3_iv[2])
+        let v11 = std.simd.u32x8.splat(blake3_iv[3])
+        let v12 = std.simd.u32x8.from_array(lo)
+        let v13 = std.simd.u32x8.from_array(hi)
+        let v14 = std.simd.u32x8.splat(64u32)
+        let v15 = std.simd.u32x8.splat(flags)
+        blake3_g8(mut v0, mut v4, mut v8, mut v12, m0, m1)
+        blake3_g8(mut v1, mut v5, mut v9, mut v13, m2, m3)
+        blake3_g8(mut v2, mut v6, mut v10, mut v14, m4, m5)
+        blake3_g8(mut v3, mut v7, mut v11, mut v15, m6, m7)
+        blake3_g8(mut v0, mut v5, mut v10, mut v15, m8, m9)
+        blake3_g8(mut v1, mut v6, mut v11, mut v12, m10, m11)
+        blake3_g8(mut v2, mut v7, mut v8, mut v13, m12, m13)
+        blake3_g8(mut v3, mut v4, mut v9, mut v14, m14, m15)
+        blake3_g8(mut v0, mut v4, mut v8, mut v12, m2, m6)
+        blake3_g8(mut v1, mut v5, mut v9, mut v13, m3, m10)
+        blake3_g8(mut v2, mut v6, mut v10, mut v14, m7, m0)
+        blake3_g8(mut v3, mut v7, mut v11, mut v15, m4, m13)
+        blake3_g8(mut v0, mut v5, mut v10, mut v15, m1, m11)
+        blake3_g8(mut v1, mut v6, mut v11, mut v12, m12, m5)
+        blake3_g8(mut v2, mut v7, mut v8, mut v13, m9, m14)
+        blake3_g8(mut v3, mut v4, mut v9, mut v14, m15, m8)
+        blake3_g8(mut v0, mut v4, mut v8, mut v12, m3, m4)
+        blake3_g8(mut v1, mut v5, mut v9, mut v13, m10, m12)
+        blake3_g8(mut v2, mut v6, mut v10, mut v14, m13, m2)
+        blake3_g8(mut v3, mut v7, mut v11, mut v15, m7, m14)
+        blake3_g8(mut v0, mut v5, mut v10, mut v15, m6, m5)
+        blake3_g8(mut v1, mut v6, mut v11, mut v12, m9, m0)
+        blake3_g8(mut v2, mut v7, mut v8, mut v13, m11, m15)
+        blake3_g8(mut v3, mut v4, mut v9, mut v14, m8, m1)
+        blake3_g8(mut v0, mut v4, mut v8, mut v12, m10, m7)
+        blake3_g8(mut v1, mut v5, mut v9, mut v13, m12, m9)
+        blake3_g8(mut v2, mut v6, mut v10, mut v14, m14, m3)
+        blake3_g8(mut v3, mut v7, mut v11, mut v15, m13, m15)
+        blake3_g8(mut v0, mut v5, mut v10, mut v15, m4, m0)
+        blake3_g8(mut v1, mut v6, mut v11, mut v12, m11, m2)
+        blake3_g8(mut v2, mut v7, mut v8, mut v13, m5, m8)
+        blake3_g8(mut v3, mut v4, mut v9, mut v14, m1, m6)
+        blake3_g8(mut v0, mut v4, mut v8, mut v12, m12, m13)
+        blake3_g8(mut v1, mut v5, mut v9, mut v13, m9, m11)
+        blake3_g8(mut v2, mut v6, mut v10, mut v14, m15, m10)
+        blake3_g8(mut v3, mut v7, mut v11, mut v15, m14, m8)
+        blake3_g8(mut v0, mut v5, mut v10, mut v15, m7, m2)
+        blake3_g8(mut v1, mut v6, mut v11, mut v12, m5, m3)
+        blake3_g8(mut v2, mut v7, mut v8, mut v13, m0, m1)
+        blake3_g8(mut v3, mut v4, mut v9, mut v14, m6, m4)
+        blake3_g8(mut v0, mut v4, mut v8, mut v12, m9, m14)
+        blake3_g8(mut v1, mut v5, mut v9, mut v13, m11, m5)
+        blake3_g8(mut v2, mut v6, mut v10, mut v14, m8, m12)
+        blake3_g8(mut v3, mut v7, mut v11, mut v15, m15, m1)
+        blake3_g8(mut v0, mut v5, mut v10, mut v15, m13, m3)
+        blake3_g8(mut v1, mut v6, mut v11, mut v12, m0, m10)
+        blake3_g8(mut v2, mut v7, mut v8, mut v13, m2, m6)
+        blake3_g8(mut v3, mut v4, mut v9, mut v14, m4, m7)
+        blake3_g8(mut v0, mut v4, mut v8, mut v12, m11, m15)
+        blake3_g8(mut v1, mut v5, mut v9, mut v13, m5, m0)
+        blake3_g8(mut v2, mut v6, mut v10, mut v14, m1, m9)
+        blake3_g8(mut v3, mut v7, mut v11, mut v15, m8, m6)
+        blake3_g8(mut v0, mut v5, mut v10, mut v15, m14, m10)
+        blake3_g8(mut v1, mut v6, mut v11, mut v12, m2, m12)
+        blake3_g8(mut v2, mut v7, mut v8, mut v13, m3, m4)
+        blake3_g8(mut v3, mut v4, mut v9, mut v14, m7, m13)
+        cv[0] = v0 ^ v8
+        cv[1] = v1 ^ v9
+        cv[2] = v2 ^ v10
+        cv[3] = v3 ^ v11
+        cv[4] = v4 ^ v12
+        cv[5] = v5 ^ v13
+        cv[6] = v6 ^ v14
+        cv[7] = v7 ^ v15
+    }
+    let count = if keep_last { 7u64 } else { 8u64 }
+    for j in 0..count {
+        let leaf = [0u32; 8]
+        for i in 0..8 { leaf[i] = std.simd.u32x8.lane(cv[i], j) }
+        blake3_push(mut h, leaf)
+    }
+}
+
+pub fn Blake3.update(mut h: Blake3, data: [u8]) {
+    let at = 0u64
+    while at < data.len() {
+        if h.blocks == 15 && h.used == 64 {
+            let leaf = blake3_cv(blake3_chunk_node(h))
+            blake3_push(mut h, leaf)
+            h.used = 0
+            h.blocks = 0
+            h.cv = h.key
+        }
+        let left = data.len() - at
+        if h.blocks == 0 && h.used == 0 && left >= 4096 {
+            if left >= 8192 {
+                blake3_batch8(mut h, data, at, left == 8192)
+                at += 8192
+            } else {
+                blake3_batch4(mut h, data, at, left == 4096)
+                at += 4096
+            }
+        } else if h.used == 64 || (h.used == 0 && left > 64 && h.blocks < 15) {
+            let words = if h.used == 64 { blake3_words(h.buf, 0) } else { blake3_words(data, at) }
+            if h.used == 0 { at += 64 }
+            let flags = if h.blocks == 0 { h.flags | blake3_start } else { h.flags }
+            h.cv = blake3_cv(Blake3Node { cv: h.cv, words: words, counter: h.counter, size: 64, flags: flags })
+            h.blocks += 1
+            h.used = 0
+        } else {
+            let take = std.num.min(64u64 - h.used, left)
+            for i in 0..take { h.buf[h.used + i] = data[at + i] }
+            h.used += take
+            at += take
+        }
+    }
+}
+
+pub fn Blake3.finalize_xof_at(h: Blake3, seek_byte: u64, mut out: [u8]) {
+    let n = blake3_chunk_node(h)
+    let depth = h.depth
+    while depth != 0 {
+        depth -= 1
+        n = blake3_parent(h.key, h.flags, h.stack[depth], blake3_cv(n))
+    }
+    let at = 0u64
+    let counter = seek_byte >> 6
+    let skip = seek_byte & 63
+    while at < out.len() {
+        let w = blake3_compress(n, counter, n.flags | blake3_root)
+        let take = std.num.min(64u64 - skip, out.len() - at)
+        for i in 0..take {
+            let j = skip + i
+            out[at + i] = (w[j >> 2] >> ((j & 3) * 8).to_u32()).to_u8()
+        }
+        at += take
+        counter += 1
+        skip = 0
+    }
+}
+
+pub fn Blake3.finalize_xof(h: Blake3, mut out: [u8]) { h.finalize_xof_at(0, mut out) }
+
+pub fn Blake3.finalize(h: Blake3) -> [u8; 32] {
+    let out = [0u8; 32]
+    h.finalize_xof(mut out)
+    out
+}
+
+pub fn Blake3.reset(mut h: Blake3) {
+    h.cv = h.key
+    h.counter = 0
+    h.blocks = 0
+    h.used = 0
+    h.depth = 0
+}
+
+pub fn Blake3.wipe(mut h: Blake3) {
+    signet.wipe_u32(mut h.key)
+    signet.wipe_u32(mut h.cv)
+    signet.wipe(mut h.buf)
+    for i in 0..64 { signet.wipe_u32(mut h.stack[i]) }
+    h.flags = 0
+    h.reset()
+}
+
+pub fn blake3(data: [u8]) -> [u8; 32] {
+    let h = Blake3.new()
+    h.update(data)
+    h.finalize()
+}
+
+pub fn blake3_keyed(key: [u8; 32], data: [u8]) -> [u8; 32] {
+    let h = Blake3.new_keyed(key)
+    h.update(data)
+    let out = h.finalize()
+    h.wipe()
+    out
+}
+
+pub fn blake3_derive_key(context: [u8], material: [u8]) -> [u8; 32] {
+    let h = Blake3.new_derive_key(context)
+    h.update(material)
+    let out = h.finalize()
+    h.wipe()
+    out
+}
+
+pub fn blake3_xof(data: [u8], mut out: [u8]) {
+    let h = Blake3.new()
+    h.update(data)
+    h.finalize_xof(mut out)
+}

@@ -1,0 +1,346 @@
+namespace suite.aes_aead
+
+priv fn aes_test_16(h: [u8]) -> [u8; 16] fails { signet.Error } {
+    let b = [0u8; 16]
+    let _ = signet.encoding.hex_decode(h, mut b)?
+    b
+}
+
+priv fn aes_test_32(h: [u8]) -> [u8; 32] fails { signet.Error } {
+    let b = [0u8; 32]
+    let _ = signet.encoding.hex_decode(h, mut b)?
+    b
+}
+
+test "FIPS 197 AES-128 and AES-256 round transformations" {
+    let plain = aes_test_16(b"00112233445566778899aabbccddeeff")?
+    let c128 = signet.cipher.Aes128.new(aes_test_16(b"000102030405060708090a0b0c0d0e0f")?)
+    let c256 = signet.cipher.Aes256.new(aes_test_32(b"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f")?)
+    let expected128 = aes_test_16(b"69c4e0d86a7b0430d8cdb78070b4c55a")?
+    let expected256 = aes_test_16(b"8ea2b7ca516745bfeafc49904b496089")?
+    assert c128.encrypt_block(plain).eq(expected128)
+    assert c128.decrypt_block(expected128).eq(plain)
+    assert c256.encrypt_block(plain).eq(expected256)
+    assert c256.decrypt_block(expected256).eq(plain)
+    c128.wipe()
+    c256.wipe()
+}
+
+test "FIPS 197 Appendix B AES-128 worked example" {
+    let c = signet.cipher.Aes128.new(aes_test_16(b"2b7e151628aed2a6abf7158809cf4f3c")?)
+    let plain = aes_test_16(b"3243f6a8885a308d313198a2e0370734")?
+    let expected = aes_test_16(b"3925841d02dc09fbdc118597196a0b32")?
+    assert c.encrypt_block(plain).eq(expected)
+    assert c.decrypt_block(expected).eq(plain)
+    c.wipe()
+}
+
+test "AES four-block encryption keeps distinct lanes and byte positions" {
+    let blocks = [0u8; 64]
+    for i in 0..64 { blocks[i] = i.to_u8() }
+    let c128 = signet.cipher.Aes128.new([0x83u8; 16])
+    let c256 = signet.cipher.Aes256.new([0x89u8; 32])
+    let parallel128 = c128.encrypt_4blocks(blocks)
+    let parallel256 = c256.encrypt_4blocks(blocks)
+    for lane in 0..4 {
+        let block = [0u8; 16]
+        for i in 0..16 { block[i] = blocks[lane * 16u64 + i] }
+        assert parallel128[lane * 16u64..(lane + 1u64) * 16u64].eq(c128.encrypt_block(block))
+        assert parallel256[lane * 16u64..(lane + 1u64) * 16u64].eq(c256.encrypt_block(block))
+    }
+    c128.wipe()
+    c256.wipe()
+}
+
+test "SP 800-38A AES-128 CTR encrypts four NIST blocks" {
+    let c = signet.cipher.Aes128.new(aes_test_16(b"2b7e151628aed2a6abf7158809cf4f3c")?)
+    let iv = aes_test_16(b"f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff")?
+    let plain = signet.encoding.hex_decode_alloc(b"6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e5130c81c46a35ce411e5fbc1191a0a52eff69f2445df4f9b17ad2b417be66c3710")?
+    let expected = signet.encoding.hex_decode_alloc(b"874d6191b620e3261bef6864990db6ce9806f66b7970fdff8617187bb9fffdff5ae4df3edbd5d35e5b4f09020db03eab1e031dda2fbe03d1792170a0f3009cee")?
+    let out = [0u8; 64]
+    c.ctr128_be_xor(iv, plain.view_of(), mut out)?
+    assert out.eq(expected.view_of())
+    c.wipe()
+}
+
+test "RFC 8452 Appendix A POLYVAL and GHASH mappings" {
+    let p = signet.aead.Polyval.new(aes_test_16(b"25629347589242761d31f826ba4b757b")?)
+    p.update_block(aes_test_16(b"4f4f95668c83dfb6401762bb2d01a262")?)
+    p.update_block(aes_test_16(b"d1a24ddd2721d006bbe45f20d3c9f362")?)
+    assert p.finalize().eq(aes_test_16(b"f7a3b47b846119fae5b7866cf5e5b77e")?)
+    p.wipe()
+    let g = signet.aead.Ghash.new(aes_test_16(b"66e94bd4ef8a2c3b884cfa59ca342b2e")?)
+    g.update_block(aes_test_16(b"0388dace60b6a392f328c2b971b2fe78")?)
+    assert g.finalize().eq(aes_test_16(b"5e2ec746917062882c85b0685353deb7")?)
+    g.update_block(aes_test_16(b"00000000000000000000000000000080")?)
+    assert g.finalize().eq(aes_test_16(b"f38cbb1ad69223dcc3457ae5b6b0f885")?)
+    g.wipe()
+}
+
+priv fn aes_test_12(h: [u8]) -> [u8; 12] fails { signet.Error } {
+    let b = [0u8; 12]
+    let _ = signet.encoding.hex_decode(h, mut b)?
+    b
+}
+
+priv fn aes_gcm_test_case(key: [u8; 16], nonce: [u8; 12], aad: [u8], plain: [u8], tag128_hex: [u8], tag256_hex: [u8], first128_hex: [u8], first256_hex: [u8]) -> () fails { signet.Error } {
+    let key256 = [0u8; 32]
+    for i in 0..16 {
+        key256[i] = key[i]
+        key256[i + 16u64] = key[i]
+    }
+    let n = plain.len()
+    let expected128 = aes_test_16(tag128_hex)?
+    let expected256 = aes_test_16(tag256_hex)?
+    let out = [0x55u8; 273]
+    let opened = [0x55u8; 273]
+    let tag128 = signet.aead.aes128_gcm_seal(key, nonce, aad, plain, mut out)?
+    assert tag128.to_bytes().eq(expected128)
+    if n >= 16u64 { assert out[0..16].eq(aes_test_16(first128_hex)?) }
+    assert (try signet.aead.aes128_gcm_open(key, nonce, aad, out[0..n], expected128, mut opened)) is .Ok(_)
+    assert opened[0..n].eq(plain)
+    for i in 0..n { out[i] = plain[i] }
+    let in_place128 = signet.aead.aes128_gcm_seal_in_place(key, nonce, aad, mut out[0..n])?
+    assert in_place128.to_bytes().eq(expected128)
+    assert (try signet.aead.aes128_gcm_open_in_place(key, nonce, aad, mut out[0..n], expected128)) is .Ok(_)
+    assert out[0..n].eq(plain)
+
+    let tag256 = signet.aead.aes256_gcm_seal(key256, nonce, aad, plain, mut out)?
+    assert tag256.to_bytes().eq(expected256)
+    if n >= 16u64 { assert out[0..16].eq(aes_test_16(first256_hex)?) }
+    assert (try signet.aead.aes256_gcm_open(key256, nonce, aad, out[0..n], expected256, mut opened)) is .Ok(_)
+    assert opened[0..n].eq(plain)
+    for i in 0..n { out[i] = plain[i] }
+    let in_place256 = signet.aead.aes256_gcm_seal_in_place(key256, nonce, aad, mut out[0..n])?
+    assert in_place256.to_bytes().eq(expected256)
+    assert (try signet.aead.aes256_gcm_open_in_place(key256, nonce, aad, mut out[0..n], expected256)) is .Ok(_)
+    assert out[0..n].eq(plain)
+}
+
+test "AES-GCM known answers cover empty data, partial blocks, AAD and bulk aggregation" {
+    let empty: [u8] = b""
+    let zero = [0u8; 16]
+    aes_gcm_test_case(zero, [0u8; 12], empty, empty, b"58e2fccefa7e3061367f1d57a4e7455a", b"530f8afbc74536b9a963b4f1c4cb738b", empty, empty)?
+    aes_gcm_test_case(zero, [0u8; 12], empty, zero, b"ab6e47d42cec13bdf53a67b21257bddf", b"d0d1c8a799996bf0265b98b5d48ab919", b"0388dace60b6a392f328c2b971b2fe78", b"cea7403d4d606b6e074ec5d3baf39d18")?
+
+    let key = aes_test_16(b"feffe9928665731c6d6a8f9467308308")?
+    let nonce = aes_test_12(b"cafebabefacedbaddecaf888")?
+    let aad = signet.encoding.hex_decode_alloc(b"feedfacedeadbeeffeedfacedeadbeefabaddad2")?
+    let plain = signet.encoding.hex_decode_alloc(b"d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b391aafd255")?
+    let first128 = b"42831ec2217774244b7221b784d0d49c"
+    let first256 = b"522dc1f099567d07f47f37a32a84427d"
+    aes_gcm_test_case(key, nonce, aad.view_of(), plain.view_of()[0..60], b"5bc94fbc3221a5db94fae95ae7121a47", b"76fc6ece0f4e1768cddf8853bb2d551b", first128, first256)?
+    aes_gcm_test_case(key, nonce, empty, plain.view_of(), b"4d5c2af327cd64a62cf35abd2ba6fab4", b"b094dac5d93471bdec1a502270e3cc6c", first128, first256)?
+
+    // The AAD-only and 273-byte vectors use an independent AES-GCM provider.
+    aes_gcm_test_case(key, nonce, aad.view_of(), empty, b"346434fd51d5cd0c5887ec63e39b907a", b"9f6be07603c0b0bd1272854063e9c9ba", empty, empty)?
+    let bulk = [0u8; 273]
+    for i in 0..273 { bulk[i] = ((i * 31u64 + 1u64) & 255u64).to_u8() }
+    aes_gcm_test_case(key, nonce, aad.view_of(), bulk, b"535645f4b5f59ee09661fc9bfb922ec1", b"892dae88c830c8a12be5ba5890bc720a", b"9a9213b9a46fc91b17331f245eb141d4", b"8a3ccc8b1c4ec038a83e0930f0e5d735")?
+}
+
+test "GCM rejects modified ciphertext, AAD or tag and wipes full destinations" {
+    let key = [0x83u8; 32]
+    let nonce = [0x24u8; 12]
+    let aad = [0x87u8]
+    let ciphertext = [0u8; 19]
+    let tag = signet.aead.aes256_gcm_seal(key, nonce, aad, b"authenticated bytes", mut ciphertext)?.to_bytes()
+    for change in 0..3 {
+        let data = ciphertext
+        let header = aad
+        let candidate = tag
+        if change == 0u64 { data[17] ^= 1u8 }
+        if change == 1u64 { header[0] ^= 1u8 }
+        if change == 2u64 { candidate[15] ^= 1u8 }
+        let output = [0x55u8; 23]
+        assert (try signet.aead.aes256_gcm_open(key, nonce, header, data, candidate, mut output)) is .Err(.AuthFailed)
+        assert output.eq([0u8; 23])
+        assert (try signet.aead.aes256_gcm_open_in_place(key, nonce, header, mut data, candidate)) is .Err(.AuthFailed)
+        assert data.eq([0u8; 19])
+    }
+}
+
+test "RFC 8452 C.1 and C.2 AES-GCM-SIV with AAD and four blocks" {
+    let k128 = [0u8; 16]
+    let k256 = [0u8; 32]
+    let nonce = [0u8; 12]
+    k128[0] = 1u8
+    k256[0] = 1u8
+    nonce[0] = 3u8
+    let aad = [1u8]
+    let plain = [0u8; 64]
+    for i in 0..4 { plain[i * 16u64] = (2u64 + i).to_u8() }
+    let expected128 = signet.encoding.hex_decode_alloc(b"2f5c64059db55ee0fb847ed513003746aca4e61c711b5de2e7a77ffd02da42feec601910d3467bb8b36ebbaebce5fba30d36c95f48a3e7980f0e7ac299332a80")?
+    let expected256 = signet.encoding.hex_decode_alloc(b"67fd45e126bfb9a79930c43aad2d36967d3f0e4d217c1e551f59727870beefc98cb933a8fce9de887b1e40799988db1fc3f91880ed405b2dd298318858467c89")?
+    let tag128 = aes_test_16(b"cdc46ae475563de037001ef84ae21744")?
+    let tag256 = aes_test_16(b"5bde0285037c5de81e5b570a049b62a0")?
+    let out = [0u8; 64]
+    let opened = [0xffu8; 64]
+    assert signet.aead.aes128_gcm_siv_seal(k128, nonce, aad, plain, mut out)?.to_bytes().eq(tag128)
+    assert out.eq(expected128.view_of())
+    signet.aead.aes128_gcm_siv_open(k128, nonce, aad, out, tag128, mut opened)?
+    assert opened.eq(plain)
+    out = plain
+    assert signet.aead.aes128_gcm_siv_seal_in_place(k128, nonce, aad, mut out)?.to_bytes().eq(tag128)
+    assert out.eq(expected128.view_of())
+    signet.aead.aes128_gcm_siv_open_in_place(k128, nonce, aad, mut out, tag128)?
+    assert out.eq(plain)
+
+    assert signet.aead.aes256_gcm_siv_seal(k256, nonce, aad, plain, mut out)?.to_bytes().eq(tag256)
+    assert out.eq(expected256.view_of())
+    signet.aead.aes256_gcm_siv_open(k256, nonce, aad, out, tag256, mut opened)?
+    assert opened.eq(plain)
+    out = plain
+    assert signet.aead.aes256_gcm_siv_seal_in_place(k256, nonce, aad, mut out)?.to_bytes().eq(tag256)
+    assert out.eq(expected256.view_of())
+    signet.aead.aes256_gcm_siv_open_in_place(k256, nonce, aad, mut out, tag256)?
+    assert out.eq(plain)
+}
+
+test "RFC 8452 C.1 and C.2 GCM-SIV authenticate an empty record" {
+    let k128 = [0u8; 16]
+    let k256 = [0u8; 32]
+    let nonce = [0u8; 12]
+    k128[0] = 1u8
+    k256[0] = 1u8
+    nonce[0] = 3u8
+    let out = [0u8]
+    let tag128 = signet.aead.aes128_gcm_siv_seal(k128, nonce, b"", b"", mut out[0..0])?.to_bytes()
+    let tag256 = signet.aead.aes256_gcm_siv_seal(k256, nonce, b"", b"", mut out[0..0])?.to_bytes()
+    assert tag128.eq(aes_test_16(b"dc20e2d83f25705bb49e439eca56de25")?)
+    assert tag256.eq(aes_test_16(b"07f5f4169bbf55a8400cd47ea6fd400f")?)
+}
+
+test "RFC 8452 C.3 GCM-SIV counter wraps without carrying into the nonce bytes" {
+    let plain = aes_test_32(b"000000000000000000000000000000004db923dc793ee6497c76dcc03a98e108")?
+    let expected = aes_test_32(b"f3f80f2cf0cb2dd9c5984fcda908456cc537703b5ba70324a6793a7bf218d3ea")?
+    let tag = aes_test_16(b"ffffffff000000000000000000000000")?
+    let out = [0u8; 32]
+    assert signet.aead.aes256_gcm_siv_seal([0u8; 32], [0u8; 12], b"", plain, mut out)?.to_bytes().eq(tag)
+    assert out.eq(expected)
+}
+
+test "GCM-SIV wipes provisional plaintext on tag mismatch" {
+    let k128 = [0x19u8; 16]
+    let k256 = [0xd2u8; 32]
+    let nonce = [0x93u8; 12]
+    let out = [0u8; 15]
+    let plain = b"fifteen bytes!!"
+    let tag128 = signet.aead.aes128_gcm_siv_seal(k128, nonce, b"header", plain, mut out)?.to_bytes()
+    tag128[14] ^= 0x80u8
+    let dst = [0xdbu8; 23]
+    assert (try signet.aead.aes128_gcm_siv_open(k128, nonce, b"header", out, tag128, mut dst)) is .Err(.AuthFailed)
+    assert dst.eq([0u8; 23])
+    let tag256 = signet.aead.aes256_gcm_siv_seal(k256, nonce, b"header", plain, mut out)?.to_bytes()
+    tag256[0] ^= 1u8
+    assert (try signet.aead.aes256_gcm_siv_open_in_place(k256, nonce, b"header", mut out, tag256)) is .Err(.AuthFailed)
+    assert out.eq([0u8; 15])
+}
+
+test "RFC 3394 sections 4.1 and 4.6 wrap keys with AES-128 and AES-256" {
+    let k128 = aes_test_16(b"000102030405060708090a0b0c0d0e0f")?
+    let k256 = aes_test_32(b"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f")?
+    let p128 = aes_test_16(b"00112233445566778899aabbccddeeff")?
+    let p256 = aes_test_32(b"00112233445566778899aabbccddeeff000102030405060708090a0b0c0d0e0f")?
+    let ct128 = signet.encoding.hex_decode_alloc(b"1fa68b0a8112b447aef34bd8fb5a7b829d3e862371d2cfe5")?
+    let ct256 = signet.encoding.hex_decode_alloc(b"28c9f404c4b810f4cbccb35cfb87f8263f5786e2d80ed326cbc7f0e71a99f43bfb988b9b7a02dd21")?
+    let wrapped = [0x46u8; 40]
+    let out = [0x46u8; 32]
+    assert signet.aead.aes128_kw_wrap(k128, p128, mut wrapped)? == 24u64
+    assert wrapped[0..24].eq(ct128.view_of())
+    assert signet.aead.aes128_kw_unwrap(k128, wrapped[0..24], mut out)? == 16u64
+    assert out[0..16].eq(p128)
+    assert signet.aead.aes256_kw_wrap(k256, p256, mut wrapped)? == 40u64
+    assert wrapped.eq(ct256.view_of())
+    assert signet.aead.aes256_kw_unwrap(k256, wrapped, mut out)? == 32u64
+    assert out.eq(p256)
+    wrapped[0] ^= 1u8
+    assert (try signet.aead.aes256_kw_unwrap(k256, wrapped, mut out)) is .Err(.AuthFailed)
+    assert out.eq([0u8; 32])
+}
+
+test "KWP uses one AES block for seven bytes and the wrap loop for nine bytes" {
+    // RFC 5649 uses a 192-bit KEK. OpenSSL EVP supplied the answer for this 128-bit KEK.
+    let k128 = aes_test_16(b"5840df6e29b02af1ab493b705bf16ea1")?
+    let short = b"ForPasi"
+    let ct128 = aes_test_16(b"21f7571c6531cc238baba66be3f0662f")?
+    // NIST CAVP KWP_AE_256.txt, [PLAINTEXT LENGTH = 72], COUNT = 0.
+    let k256 = aes_test_32(b"70da43aac823c6dd37d1109f5b18feb4503c973288989745e2cc1cc21d9570c6")?
+    let long = signet.encoding.hex_decode_alloc(b"edf17d966ed896aee3")?
+    let ct256 = signet.encoding.hex_decode_alloc(b"d67b5b2ad15c645450e23b5e7b6d682f8ae20e716d470db7")?
+    let wrapped = [0x46u8; 24]
+    let out = [0x46u8; 9]
+    assert signet.aead.aes128_kwp_wrap(k128, short, mut wrapped)? == 16u64
+    assert wrapped[0..16].eq(ct128)
+    assert signet.aead.aes128_kwp_unwrap(k128, wrapped[0..16], mut out[0..7])? == 7u64
+    assert out[0..7].eq(short)
+    assert signet.aead.aes256_kwp_wrap(k256, long.view_of(), mut wrapped)? == 24u64
+    assert wrapped.eq(ct256.view_of())
+    assert signet.aead.aes256_kwp_unwrap(k256, wrapped, mut out)? == 9u64
+    assert out.eq(long.view_of())
+    assert (try signet.aead.aes256_kwp_unwrap(k256, wrapped, mut out[0..8])) is .Err(.BufferTooSmall { required: 9u64 })
+    assert out[0..8].eq(long.view_of()[0..8])
+    wrapped[23] ^= 1u8
+    assert (try signet.aead.aes256_kwp_unwrap(k256, wrapped, mut out)) is .Err(.AuthFailed)
+    assert out.eq([0u8; 9])
+}
+
+test "KWP wipes provisional output when the authenticated key needs more room" {
+    let key = [0x68u8; 16]
+    let wrapped = [0u8; 24]
+    let out = [0x46u8; 9]
+    assert signet.aead.aes128_kwp_wrap(key, b"elevenbytes", mut wrapped)? == 24u64
+    assert (try signet.aead.aes128_kwp_unwrap(key, wrapped, mut out)) is .Err(.BufferTooSmall { required: 11u64 })
+    assert out.eq([0u8; 9])
+}
+
+test "KWP rejects invalid AIV, MLI or padding even when the other fields are valid" {
+    let key = [0x65u8; 16]
+    let c = signet.cipher.Aes128.new(key)
+    for problem in 0..4 {
+        let block = aes_test_16(b"a65959a600000007466f725061736900")?
+        if problem == 0u64 { block[0] ^= 1u8 }
+        if problem == 1u64 { block[7] = 0u8 }
+        if problem == 2u64 { block[7] = 9u8 }
+        if problem == 3u64 { block[15] = 1u8 }
+        let wrapped = c.encrypt_block(block)
+        let out = [0xc1u8; 8]
+        assert (try signet.aead.aes128_kwp_unwrap(key, wrapped, mut out)) is .Err(.AuthFailed)
+        assert out.eq([0u8; 8])
+    }
+    c.wipe()
+}
+
+test "RFC 4493 and SP 800-38B CMAC answers are independent of update boundaries" {
+    let k128 = aes_test_16(b"2b7e151628aed2a6abf7158809cf4f3c")?
+    let k256 = aes_test_32(b"603deb1015ca71be2b73aef0857d77811f352c073b6108d72d9810a30914dff4")?
+    let plain = signet.encoding.hex_decode_alloc(b"6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e5130c81c46a35ce411e5fbc1191a0a52eff69f2445df4f9b17ad2b417be66c3710")?
+    let lengths = [0u64, 16u64, 40u64, 64u64]
+    let answers128 = [b"bb1d6929e95937287fa37d129b756746", b"070a16b46b4d4144f79bdd9dd04a287c", b"dfa66747de9ae63030ca32611497c827", b"51f0bebf7e3b9d92fc49741779363cfe"]
+    let answers256 = [b"028962f61b7bf89efc6b551f4667d983", b"28a7023f452e8f82bd4bf28d8c37c35c", b"aaf3d8f1de5640c232f5b169b9c911e6", b"e1992190549f6ed5696a2c056c315410"]
+    for i in 0..4 {
+        let n = lengths[i]
+        let msg = plain.view_of()[0..n]
+        let expected128 = aes_test_16(answers128[i])?
+        let expected256 = aes_test_16(answers256[i])?
+        assert signet.mac.aes128_cmac(k128, msg).to_bytes().eq(expected128)
+        assert signet.mac.aes256_cmac(k256, msg).to_bytes().eq(expected256)
+        let s128 = signet.mac.Aes128Cmac.new(k128)
+        let s256 = signet.mac.Aes256Cmac.new(k256)
+        let split = if n < 16u64 { n } else { 16u64 }
+        s128.update(msg[0..split])
+        s256.update(msg[0..split])
+        s128.update(b"")
+        s256.update(b"")
+        s128.update(msg[split..n])
+        s256.update(msg[split..n])
+        s128.verify(expected128)?
+        s256.verify(expected256)?
+        s128.wipe()
+        s256.wipe()
+        expected128[15] ^= 1u8
+        expected256[0] ^= 1u8
+        assert (try signet.mac.aes128_cmac_verify(k128, msg, expected128)) is .Err(.AuthFailed)
+        assert (try signet.mac.aes256_cmac_verify(k256, msg, expected256)) is .Err(.AuthFailed)
+    }
+}

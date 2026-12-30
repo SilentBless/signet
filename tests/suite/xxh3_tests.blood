@@ -1,0 +1,120 @@
+namespace suite.xxh3
+
+@overflow(wrap)
+priv fn xxh3_sanity(mut b: [u8]) {
+    let byte_gen = 2654435761u64
+    for i in 0..b.len() {
+        b[i] = (byte_gen >> 56).to_u8()
+        byte_gen *= 11400714785074694797u64
+    }
+}
+
+test "XXH3 v0.8.2 reference results on the upstream sanity buffer" {
+    let data = [0u8; 2048]
+    xxh3_sanity(mut data)
+    let cases: [(u64, u64, u64, u64, u64); 24] = [
+        (0u64, 0x0000000000000000u64, 0x2d06800538d394c2u64, 0x6001c324468d497fu64, 0x99aa06d3014798d8u64),
+        (1u64, 0x0000000000000000u64, 0xc44bdff4074eecdbu64, 0xc44bdff4074eecdbu64, 0xa6cd5e9392000f6au64),
+        (6u64, 0x0000000000000000u64, 0x27b56a84cd2d7325u64, 0x3e7039bdda43cfc6u64, 0x082afe0b8162d12au64),
+        (16u64, 0x0000000000000000u64, 0x981b17d36c7498c9u64, 0x562980258a998629u64, 0xc68c368ecf8a9c05u64),
+        (17u64, 0x0000000000000000u64, 0x796f5acd3a60f862u64, 0xabbc12d11973d7dbu64, 0x955fa78643ed3669u64),
+        (64u64, 0x0000000000000000u64, 0x9cb48487720ec49du64, 0xefdb6a44690721a9u64, 0x6d90e81a9b0fd622u64),
+        (128u64, 0x0000000000000000u64, 0xfcff24126754d861u64, 0xebb15e34a7fb5ab1u64, 0x39992220e045260au64),
+        (129u64, 0x0000000000000000u64, 0x98f1b0a679a2ca29u64, 0x86c9e3bc8f0a3b5cu64, 0x03815fc91f1b30b6u64),
+        (240u64, 0x0000000000000000u64, 0x81c3c2b67f568ccfu64, 0x5c9aae94c8ebe5a0u64, 0xaa4202daa2769dc8u64),
+        (241u64, 0x0000000000000000u64, 0xc5a639ecd2030e5eu64, 0xc5a639ecd2030e5eu64, 0x99a80ecf0ecfc647u64),
+        (512u64, 0x0000000000000000u64, 0x617e49599013cb6bu64, 0x617e49599013cb6bu64, 0x18d2d110dcc9bca1u64),
+        (2048u64, 0x0000000000000000u64, 0xdd59e2c3a5f038e0u64, 0xdd59e2c3a5f038e0u64, 0xf736557fd47073a5u64),
+        (0u64, 0x9e3779b185ebca8du64, 0xa8a6b918b2f0364au64, 0xa986dfc5d7605bfeu64, 0x00feaa732a3ce25eu64),
+        (1u64, 0x9e3779b185ebca8du64, 0x032be332dd766ef8u64, 0x032be332dd766ef8u64, 0x20e49abcc53b3842u64),
+        (6u64, 0x9e3779b185ebca8du64, 0x84589c116ab59ab9u64, 0xc5b54d56038e4e40u64, 0x014bd95a51ca5ddbu64),
+        (16u64, 0x9e3779b185ebca8du64, 0x663f29333b4db6b1u64, 0x0346d13a7a5498c7u64, 0x6ffcb80cd33085c8u64),
+        (17u64, 0x9e3779b185ebca8du64, 0xf3ec5067f4306db3u64, 0x980a14119985a7dfu64, 0xd77681219e464828u64),
+        (64u64, 0x9e3779b185ebca8du64, 0x4fe8895db9b8c077u64, 0x9405ba2affa95cebu64, 0x37b738968d40bda5u64),
+        (128u64, 0x9e3779b185ebca8du64, 0x73fde75280646649u64, 0x8394f5c51f1d8246u64, 0xa0f7ccb68ee02addu64),
+        (129u64, 0x9e3779b185ebca8du64, 0x21fffdbca099c844u64, 0xd4aae26fcec7dc03u64, 0xad559266067c0bf3u64),
+        (240u64, 0x9e3779b185ebca8du64, 0xcc0f58c27ef3d8eeu64, 0x604e98db085c1864u64, 0x29d2133d6ea58c5bu64),
+        (241u64, 0x9e3779b185ebca8du64, 0xdda9b0a161d4829au64, 0xdda9b0a161d4829au64, 0xec64afae6a137582u64),
+        (512u64, 0x9e3779b185ebca8du64, 0x3ce457de14c27708u64, 0x3ce457de14c27708u64, 0x925d06b8ec5b8040u64),
+        (2048u64, 0x9e3779b185ebca8du64, 0x66f81670669ababcu64, 0x66f81670669ababcu64, 0x23cc3a2e75ebaaeau64),
+    ]
+    for (n, seed, a, lo, hi) in cases {
+        assert signet.checksum.xxh3_64_seeded(data[0..n], seed) == a
+        let b = signet.checksum.xxh3_128_seeded(data[0..n], seed)
+        assert b.lo == lo && b.hi == hi
+        if seed == 0 {
+            assert signet.checksum.xxh3_64(data[0..n]) == a
+            assert signet.checksum.xxh3_128(data[0..n]) == b
+        }
+    }
+}
+
+test "XXH3 streaming across stripes and blocks preserves the seed on reset" {
+    let data = [0u8; 4096]
+    xxh3_sanity(mut data)
+    for seed in [0u64, 0x9e3779b185ebca8du64] {
+        let a = signet.checksum.Xxh3_64.with_seed(seed)
+        let b = signet.checksum.Xxh3_128.with_seed(seed)
+        for n in [0u64, 8, 16, 17, 100, 240, 241, 1024, 3000, 4096] {
+            let expected = signet.checksum.xxh3_64_seeded(data[0..n], seed)
+            let wide = signet.checksum.xxh3_128_seeded(data[0..n], seed)
+            for step in [1u64, 7, 63, 64, 257, 2048] {
+                a.reset()
+                b.reset()
+                let p = 0u64
+                while p < n {
+                    let end = p + step
+                    if end > n { end = n }
+                    a.update(data[p..end])
+                    b.update(data[p..end])
+                    p = end
+                }
+                assert a.finalize() == expected
+                assert b.finalize() == wide
+            }
+        }
+    }
+}
+
+test "XXH3 digest can be read after every byte without consuming the stream" {
+    let data = [0u8; 4096]
+    xxh3_sanity(mut data)
+    let a = signet.checksum.Xxh3_64.new()
+    let b = signet.checksum.Xxh3_128.new()
+    for i in 0..4096u64 {
+        a.update(data[i..i+1])
+        b.update(data[i..i+1])
+        assert a.finalize() == signet.checksum.xxh3_64(data[0..i+1])
+        assert b.finalize() == signet.checksum.xxh3_128(data[0..i+1])
+    }
+}
+
+test "XXH3 custom secrets use their full length and enforce the minimum" {
+    let data = [0u8; 2048]
+    xxh3_sanity(mut data)
+    assert (try signet.checksum.xxh3_64_with_secret(data, data[1..136])) is .Err(.InvalidKey)
+    assert (try signet.checksum.xxh3_128_with_secret(data, data[1..136])) is .Err(.InvalidKey)
+    let cases: [(u64, u64, u64, u64, u64); 10] = [
+        (3u64, 136u64, 0x804682e86a654372u64, 0x804682e86a654372u64, 0x1414dedca33c9815u64),
+        (17u64, 136u64, 0x507b9f693c6f615cu64, 0x384ac111465e41ceu64, 0x78939df3e0fe731bu64),
+        (240u64, 136u64, 0xcddb0be1ccb78740u64, 0x26e9290383aa383eu64, 0x5853e95902d23ca1u64),
+        (241u64, 136u64, 0x01cb5a2f1ed5fa64u64, 0x01cb5a2f1ed5fa64u64, 0xca4868b5cd06483au64),
+        (2048u64, 136u64, 0x1a5021bc7ed794f5u64, 0x1a5021bc7ed794f5u64, 0x45851e6ae8e4e902u64),
+        (3u64, 199u64, 0x804682e86a654372u64, 0x804682e86a654372u64, 0x1414dedca33c9815u64),
+        (17u64, 199u64, 0x507b9f693c6f615cu64, 0x384ac111465e41ceu64, 0x78939df3e0fe731bu64),
+        (240u64, 199u64, 0xcddb0be1ccb78740u64, 0x26e9290383aa383eu64, 0x5853e95902d23ca1u64),
+        (241u64, 199u64, 0x7d1cf46e464a5ef2u64, 0x7d1cf46e464a5ef2u64, 0xf7920d8accb45d59u64),
+        (2048u64, 199u64, 0x415d44057494412eu64, 0x415d44057494412eu64, 0x627ac7522882a414u64),
+    ]
+    for (n, k, a, lo, hi) in cases {
+        let x = signet.checksum.xxh3_64_with_secret(data[0..n], data[1..k+1])?
+        let y = signet.checksum.xxh3_128_with_secret(data[0..n], data[1..k+1])?
+        assert x == a && y.lo == lo && y.hi == hi
+    }
+}
+
+test "Hash128 byte order spans both words" {
+    let h = signet.checksum.Hash128 { lo: 0x0706050403020100, hi: 0x0f0e0d0c0b0a0908 }
+    assert h.to_le_bytes().eq([0u8, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15])
+    assert h.to_be_bytes().eq([15u8, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0])
+}

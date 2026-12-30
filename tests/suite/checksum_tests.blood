@@ -1,0 +1,94 @@
+namespace suite.checksum
+
+test "standard checksum vectors" {
+    assert signet.checksum.crc32(b"123456789") == 0xcbf43926u32
+    assert signet.checksum.crc32c(b"123456789") == 0xe3069283u32
+    assert signet.checksum.crc64_xz(b"123456789") == 0x995dc9bbdf1939fau64
+    assert signet.checksum.crc64_nvme(b"123456789") == 0xae8b14860a799888u64
+    assert signet.checksum.adler32(b"Wikipedia") == 0x11e60398u32
+}
+
+@overflow(wrap)
+priv fn checksum_test_byte(i: u64) -> u8 { (i * 37u64 + 11u64).to_u8() }
+
+test "large checksum vectors and streaming boundaries" {
+    let data: [u8; 12000] = [0u8; 12000]
+    for i in 0u64..12000u64 { data[i] = checksum_test_byte(i) }
+    assert signet.checksum.crc32(data) == 0x5598e18bu32
+    assert signet.checksum.adler32(data) == 0xec9c59cau32
+    assert signet.checksum.adler32_update(0xffffffffu32, data) == 0x4e3759d7u32
+
+    let splits: [u64; 4] = [1u64, 7u64, 63u64, 257u64]
+    for split in splits {
+        let a = signet.checksum.Crc32.new()
+        let b = signet.checksum.Crc32c.new()
+        let c = signet.checksum.Crc64Xz.new()
+        let d = signet.checksum.Crc64Nvme.new()
+        let e = signet.checksum.Adler32.new()
+        let i = 0u64
+        while i < 12000u64 {
+            let end = if 12000u64 - i < split { 12000u64 } else { i + split }
+            a.update(data[i..end])
+            b.update(data[i..end])
+            c.update(data[i..end])
+            d.update(data[i..end])
+            e.update(data[i..end])
+            i = end
+        }
+        assert a.finalize() == signet.checksum.crc32(data)
+        assert b.finalize() == signet.checksum.crc32c(data)
+        assert c.finalize() == signet.checksum.crc64_xz(data)
+        assert d.finalize() == signet.checksum.crc64_nvme(data)
+        assert e.finalize() == signet.checksum.adler32(data)
+    }
+}
+
+test "CRC-32 folding matches slicing at threshold" {
+    let data: [u8; 320] = [0u8; 320]
+    for i in 0u64..320u64 { data[i] = checksum_test_byte(i) }
+    let lengths: [u64; 8] = [127u64, 128u64, 129u64, 191u64, 192u64, 193u64, 255u64, 320u64]
+    for len in lengths {
+        let h = signet.checksum.Crc32.with_initial(0x12345678u32)
+        for i in 0u64..len { h.update(data[i..i + 1u64]) }
+        assert h.finalize() == signet.checksum.crc32_update(0x12345678u32, data[0u64..len])
+    }
+}
+
+test "checksum reset restores initial values" {
+    let a = signet.checksum.Crc32.with_initial(12u32)
+    let b = signet.checksum.Crc32c.with_initial(12u32)
+    let c = signet.checksum.Crc64Xz.with_initial(12u64)
+    let d = signet.checksum.Crc64Nvme.with_initial(12u64)
+    let e = signet.checksum.Adler32.with_initial(12u32)
+    a.reset()
+    b.reset()
+    c.reset()
+    d.reset()
+    e.reset()
+    assert a.finalize() == 0u32
+    assert b.finalize() == 0u32
+    assert c.finalize() == 0u64
+    assert d.finalize() == 0u64
+    assert e.finalize() == 1u32
+}
+
+test "checksum streaming" {
+    let data = b"123456789"
+    let a = signet.checksum.Crc32.new()
+    let b = signet.checksum.Crc32c.new()
+    let c = signet.checksum.Crc64Xz.new()
+    let d = signet.checksum.Crc64Nvme.new()
+    let e = signet.checksum.Adler32.new()
+    for i in 0u64..9u64 {
+        a.update(data[i..i + 1u64])
+        b.update(data[i..i + 1u64])
+        c.update(data[i..i + 1u64])
+        d.update(data[i..i + 1u64])
+        e.update(data[i..i + 1u64])
+    }
+    assert a.finalize() == signet.checksum.crc32(data)
+    assert b.finalize() == signet.checksum.crc32c(data)
+    assert c.finalize() == signet.checksum.crc64_xz(data)
+    assert d.finalize() == signet.checksum.crc64_nvme(data)
+    assert e.finalize() == signet.checksum.adler32(data)
+}

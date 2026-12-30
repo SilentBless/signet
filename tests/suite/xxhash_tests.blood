@@ -1,0 +1,68 @@
+namespace suite.xxhash
+
+test "classic xxHash reference vectors and chunk splits" {
+    let data = [0u8; 2048]
+    for i in 0..2048u64 { data[i] = (i * 2654435761u64).to_u8() }
+    let cases: [(u64, u32, u64); 17] = [
+        (0u64, 0x02cc5d05u32, 0xef46db3751d8e999u64),
+        (1u64, 0xcf65b03eu32, 0xe934a84adb052768u64),
+        (3u64, 0x97f13ad3u32, 0xaa015b3a603365b7u64),
+        (4u64, 0xdab61f41u32, 0x54c88999e38f35ddu64),
+        (8u64, 0xdbb91109u32, 0xb4a75dfb0fff4f4au64),
+        (9u64, 0xd5ec6a92u32, 0xac60a46b8d677331u64),
+        (14u64, 0x92772a5eu32, 0x70f546d820350bbeu64),
+        (16u64, 0x419a97dcu32, 0xafe726602ca3eefcu64),
+        (17u64, 0xe992546fu32, 0x4205db708705bcceu64),
+        (64u64, 0x685d03d1u32, 0x4f4e1af3ce5692b5u64),
+        (128u64, 0x482d02d5u32, 0x44990bd00fe13abcu64),
+        (129u64, 0xcb2374abu32, 0xc2b168af9bab9afbu64),
+        (240u64, 0x6b035339u32, 0x4011bf5c6940ef38u64),
+        (241u64, 0x16208390u32, 0x9636d5f8fbdc117bu64),
+        (512u64, 0x302fe94fu32, 0x8a7cede08098ef1au64),
+        (1024u64, 0x1128e0a9u32, 0x8932ca1958a6da57u64),
+        (2048u64, 0xd80ea795u32, 0x2579716526f1c6ceu64),
+    ]
+    for (n, expected32, expected64) in cases {
+        assert signet.checksum.xxh32(data[0..n], 0u32) == expected32
+        assert signet.checksum.xxh64(data[0..n], 0u64) == expected64
+        for chunk in [1u64, 13u64, 64u64, 251u64] {
+            let a = signet.checksum.Xxh32.new(0u32)
+            let b = signet.checksum.Xxh64.new(0u64)
+            let pos = 0u64
+            while pos < n {
+                let end = pos + chunk
+                if end > n { end = n }
+                a.update(data[pos..end])
+                b.update(data[pos..end])
+                pos = end
+            }
+            assert a.finalize() == expected32
+            assert b.finalize() == expected64
+        }
+    }
+}
+
+test "classic xxHash seeded vectors and reset" {
+    let data = [0u8; 2048]
+    for i in 0..2048u64 { data[i] = (i * 2654435761u64).to_u8() }
+    let cases: [(u64, u32, u64); 6] = [
+        (0u64, 0xbd209070u32, 0x7fef5b0c316777edu64),
+        (1u64, 0x3938b50au32, 0x0a9efd78b83ca7a4u64),
+        (16u64, 0xa1c3562bu32, 0xbc7fd1010a7e44d9u64),
+        (32u64, 0xd4fa4eedu32, 0x349892aeb39f45bfu64),
+        (241u64, 0x22db464eu32, 0x023c81ffa8df4ed5u64),
+        (2048u64, 0x537682d1u32, 0x63975b434bec9195u64),
+    ]
+    let a = signet.checksum.Xxh32.new(0u32)
+    let b = signet.checksum.Xxh64.new(0u64)
+    for (n, expected32, expected64) in cases {
+        a.reset(0x12345678u32)
+        b.reset(0x123456789abcdef0u64)
+        a.update(data[0..n])
+        b.update(data[0..n])
+        assert a.finalize() == expected32
+        assert b.finalize() == expected64
+        assert signet.checksum.xxh32(data[0..n], 0x12345678u32) == expected32
+        assert signet.checksum.xxh64(data[0..n], 0x123456789abcdef0u64) == expected64
+    }
+}
